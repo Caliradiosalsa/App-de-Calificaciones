@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0f172a" />
+      <stop offset="100%" stop-color="#020617" />
+    </linearGradient>
+    <linearGradient id="gold" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fbbf24" />
+      <stop offset="100%" stop-color="#d97706" />
+    </linearGradient>
+  </defs>
+  <rect width="512" height="512" rx="128" fill="url(#bg)" />
+  <circle cx="256" cy="256" r="210" stroke="#334155" stroke-width="6" fill="none" opacity="0.6"/>
+  <!-- Dancer Silhouette & Score Star -->
+  <path d="M256 100 C272 100 286 114 286 130 C286 146 272 160 256 160 C240 160 226 146 226 130 C226 114 240 100 256 100 Z" fill="url(#gold)" />
+  <path d="M236 172 C220 186 195 204 170 216 C162 220 156 230 160 238 C164 246 174 248 182 244 C205 233 226 218 242 206 L246 256 L190 340 C182 352 186 368 198 376 C210 384 226 380 234 368 L272 312 L314 394 C322 410 340 416 354 408 C368 400 374 382 366 368 L308 262 L320 206 C334 214 352 222 370 228 C380 232 390 226 394 216 C398 206 392 196 382 192 C358 184 336 172 318 160 C302 148 280 152 268 166 L256 182 Z" fill="url(#gold)" />
+  <!-- Score Badge Indicator 10.0 -->
+  <rect x="300" y="80" width="130" height="46" rx="23" fill="#1e293b" stroke="#fbbf24" stroke-width="3" />
+  <text x="365" y="112" font-family="system-ui, -apple-system, sans-serif" font-size="24" font-weight="900" fill="#fbbf24" text-anchor="middle">10.0</text>
+</svg>

@@ -1,0 +1,6 @@
+{
+  "name": "Calificador de Danza Pro - PWA",
+  "description": "Aplicación web y PWA para calificación de bailarines con soporte para 10 jueces, 30 categorías, penalizaciones, podio y debate en tiempo real.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

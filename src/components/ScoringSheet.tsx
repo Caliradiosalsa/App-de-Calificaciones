@@ -1,0 +1,2191 @@
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import {
+  Criterion,
+  Dancer,
+  ScoreSubmission,
+  User,
+  Category,
+  Modality,
+  JudgeActivePresence,
+} from '../types/scoring';
+import {
+  parseFlexibleDecimal,
+  formatScore,
+  validateScore,
+  validatePenalty,
+  MIN_SCORE,
+  MAX_SCORE,
+} from '../utils/numberParser';
+import {
+  AlertTriangle,
+  CheckCircle,
+  ChevronLeft,
+  ChevronRight,
+  Send,
+  Sparkles,
+  Info,
+  RotateCcw,
+  Eye,
+  EyeOff,
+  Search,
+  Users,
+  FileSpreadsheet,
+  Edit3,
+  X,
+  ChevronDown,
+  UserX,
+  Check,
+  FileText,
+  CheckCheck,
+  ShieldAlert,
+} from 'lucide-react';
+import * as XLSX from 'xlsx';
+import { QuickDancerDropdown } from './QuickDancerDropdown';
+
+interface ScoringSheetProps {
+  category: Category;
+  modality: Modality;
+  dancers: Dancer[];
+  criteria: Criterion[];
+  currentUser: User;
+  existingScores: ScoreSubmission[];
+  judgeActiveDancers?: Record<string, JudgeActivePresence>;
+  onSetActiveDancer?: (dancerId: string, dancerName: string) => Promise<void>;
+  onSubmitScore: (submission: {
+    dancerId: string;
+    judgeId: string;
+    judgeName: string;
+    criteriaScores: Record<string, number>;
+    penalty: number;
+    penaltyReason?: string;
+    totalCriteria: number;
+    finalScore: number;
+    didNotShow?: boolean;
+  }) => Promise<void>;
+  onMarkAbsent?: (dancerId: string) => Promise<void>;
+  onGoToPodium: () => void;
+  onBackToCategories: () => void;
+}
+
+export const ScoringSheet: React.FC<ScoringSheetProps> = ({
+  category,
+  modality,
+  dancers,
+  criteria,
+  currentUser,
+  existingScores,
+  judgeActiveDancers,
+  onSetActiveDancer,
+  onSubmitScore,
+  onMarkAbsent,
+  onGoToPodium,
+  onBackToCategories,
+}) => {
+  const activeCriteria = useMemo(() => criteria.filter((c) => c.active), [criteria]);
+
+  // Dorsal visibility toggle (Default to false for Salsa competitions)
+  const [showDorsal, setShowDorsal] = useState<boolean>(() => {
+    if (typeof window !== 'undefined') {
+      const saved = localStorage.getItem('danza_show_dorsal');
+      return saved !== null ? saved === 'true' : false;
+    }
+    return false;
+  });
+
+  const toggleDorsal = () => {
+    setShowDorsal((prev) => {
+      const next = !prev;
+      if (typeof window !== 'undefined') {
+        localStorage.setItem('danza_show_dorsal', String(next));
+      }
+      return next;
+    });
+  };
+
+  // Current dancer selected
+  const [selectedDancerIndex, setSelectedDancerIndex] = useState(0);
+  const currentDancer = dancers[selectedDancerIndex] || null;
+
+  // Track loaded dancer ID to prevent polling overwrite
+  const lastLoadedDancerIdRef = useRef<string | null>(null);
+
+  // Form input states
+  const [rawScores, setRawScores] = useState<Record<string, string>>({});
+  const [rawPenalty, setRawPenalty] = useState<string>('');
+  const [penaltyReason, setPenaltyReason] = useState<string>('');
+  const [activeReasonPreset, setActiveReasonPreset] = useState<string>('');
+
+  // Modals & Panels
+  const [showConfirmModal, setShowConfirmModal] = useState(false);
+  const [showUpcomingModal, setShowUpcomingModal] = useState(false);
+  const [showSummaryModal, setShowSummaryModal] = useState(false);
+  const [showDancerPicker, setShowDancerPicker] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [showSuccessToast, setShowSuccessToast] = useState(false);
+  const [absentNotification, setAbsentNotification] = useState<string | null>(null);
+
+  // Search & Filter in Dancer Picker
+  const [dancerSearch, setDancerSearch] = useState('');
+  const [summarySearch, setSummarySearch] = useState('');
+  const [summaryFilter, setSummaryFilter] = useState<'all' | 'scored' | 'pending' | 'absent'>('all');
+
+  // Check if current dancer has already been scored by this judge
+  const existingScoreForDancer = useMemo(() => {
+    if (!currentDancer) return null;
+    return existingScores.find(
+      (s) => s.dancerId === currentDancer.id && s.judgeId === currentUser.id
+    );
+  }, [currentDancer, existingScores, currentUser.id]);
+
+  // --- DOBLE SEGURO ANTI-ERRORES: CONSENSO EN TIEMPO REAL ENTRE JUECES ---
+  // Evaluaciones de los demás jueces para el artista actualmente en pantalla
+  const otherJudgesScoresForCurrent = useMemo(() => {
+    if (!currentDancer) return [];
+    return existingScores.filter(
+      (s) => s.dancerId === currentDancer.id && s.judgeId !== currentUser.id
+    );
+  }, [existingScores, currentDancer, currentUser.id]);
+
+  // Jueces que ya marcaron a este participante como "NO SE PRESENTÓ"
+  const otherJudgesWhoMarkedAbsent = useMemo(() => {
+    return otherJudgesScoresForCurrent.filter((s) => s.didNotShow);
+  }, [otherJudgesScoresForCurrent]);
+
+  // Jueces que ya otorgaron puntuaciones válidas a este participante
+  const otherJudgesWhoScoredValid = useMemo(() => {
+    return otherJudgesScoresForCurrent.filter((s) => !s.didNotShow && s.finalScore > 0);
+  }, [otherJudgesScoresForCurrent]);
+
+  // Broadcast active dancer presence to central API
+  const onSetActiveDancerRef = useRef(onSetActiveDancer);
+  useEffect(() => {
+    onSetActiveDancerRef.current = onSetActiveDancer;
+  });
+
+  const lastBroadcastDancerIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (currentDancer && currentDancer.id !== lastBroadcastDancerIdRef.current) {
+      lastBroadcastDancerIdRef.current = currentDancer.id;
+      if (onSetActiveDancerRef.current) {
+        onSetActiveDancerRef.current(currentDancer.id, currentDancer.name).catch(() => {});
+      }
+    }
+  }, [currentDancer?.id]);
+
+  // Estado del Modal de Alerta Doble Seguro
+  const [doubleSafetyAlert, setDoubleSafetyAlert] = useState<{
+    isOpen: boolean;
+    type: 'absent_conflict_on_score' | 'score_conflict_on_absent' | 'different_dancer_on_change';
+    targetDancer: Dancer;
+    targetDancerIndex: number;
+    consensusDancer?: Dancer;
+    consensusDancerIndex?: number;
+    conflictingJudges: { judgeName: string; didNotShow?: boolean; score?: number; activeDancerName?: string }[];
+  } | null>(null);
+
+  // Load existing score or default to 8.00 ONLY when switching dancers
+  useEffect(() => {
+    if (!currentDancer) return;
+
+    if (currentDancer.id !== lastLoadedDancerIdRef.current) {
+      lastLoadedDancerIdRef.current = currentDancer.id;
+      if (existingScoreForDancer) {
+        const initialMap: Record<string, string> = {};
+        activeCriteria.forEach((c) => {
+          const val = existingScoreForDancer.criteriaScores[c.id];
+          initialMap[c.id] = val !== undefined ? formatScore(val) : '8.00';
+        });
+        setRawScores(initialMap);
+        setRawPenalty(existingScoreForDancer.penalty > 0 ? formatScore(existingScoreForDancer.penalty) : '');
+        setPenaltyReason(existingScoreForDancer.penaltyReason || '');
+      } else {
+        // Default to 8.00 for quick baseline
+        const defaultMap: Record<string, string> = {};
+        activeCriteria.forEach((c) => {
+          defaultMap[c.id] = '8.00';
+        });
+        setRawScores(defaultMap);
+        setRawPenalty('');
+        setPenaltyReason('');
+      }
+      setActiveReasonPreset('');
+    }
+  }, [currentDancer?.id]); // Strictly isolated to current dancer ID change so background polls NEVER revert edits!
+
+  // Parse numerical values & calculate total in real-time
+  const parsedScores = useMemo(() => {
+    const scoresMap: Record<string, number> = {};
+    const errorsMap: Record<string, string> = {};
+
+    activeCriteria.forEach((c) => {
+      const str = rawScores[c.id] ?? '';
+      const parsed = parseFlexibleDecimal(str);
+      const validation = validateScore(parsed);
+
+      if (!validation.valid && str.trim().length > 0) {
+        errorsMap[c.id] = validation.error || 'Inválido';
+      }
+      scoresMap[c.id] = parsed ?? 0;
+    });
+
+    return { scoresMap, errorsMap };
+  }, [activeCriteria, rawScores]);
+
+  // Parse numerical penalty
+  const parsedPenalty = useMemo(() => {
+    if (rawPenalty.trim() === '') {
+      return { val: 0, valid: true, error: null };
+    }
+    const parsed = parseFlexibleDecimal(rawPenalty);
+    const validation = validatePenalty(parsed);
+    return {
+      val: parsed ?? 0,
+      valid: validation.valid,
+      error: validation.error,
+    };
+  }, [rawPenalty]);
+
+  // Calculate sum and average of active criteria
+  const { totalCriteriaSum, criteriaAverage } = useMemo(() => {
+    let sum = 0;
+    activeCriteria.forEach((c) => {
+      sum += parsedScores.scoresMap[c.id] || 0;
+    });
+    const avg = activeCriteria.length > 0 ? sum / activeCriteria.length : 0;
+    return {
+      totalCriteriaSum: Math.round(sum * 100) / 100,
+      criteriaAverage: Math.round(avg * 100) / 100,
+    };
+  }, [activeCriteria, parsedScores.scoresMap]);
+
+  // Net final score strictly limited to the official range [5.00, 10.00]
+  const finalNetScore = useMemo(() => {
+    const penaltyVal = parsedPenalty.valid ? parsedPenalty.val : 0;
+    const net = criteriaAverage - penaltyVal;
+    // Bounded strictly between MIN_SCORE (5.00) and MAX_SCORE (10.00)
+    return Math.min(MAX_SCORE, Math.max(MIN_SCORE, Math.round(net * 100) / 100));
+  }, [criteriaAverage, parsedPenalty]);
+
+  // Form validity check
+  const isFormValid = useMemo(() => {
+    for (const c of activeCriteria) {
+      const val = parsedScores.scoresMap[c.id];
+      if (val === undefined || val < MIN_SCORE || val > MAX_SCORE) {
+        return false;
+      }
+    }
+    return parsedPenalty.valid;
+  }, [activeCriteria, parsedScores.scoresMap, parsedPenalty.valid]);
+
+  // Helper to adjust score by a delta (e.g. +0.1, -0.1, +0.5, -0.5, +1.0, -1.0)
+  const adjustScore = (criterionId: string, delta: number) => {
+    const current = parseFlexibleDecimal(rawScores[criterionId] ?? '8.00') ?? 8.0;
+    const adjusted = Math.min(MAX_SCORE, Math.max(MIN_SCORE, current + delta));
+    setRawScores((prev) => ({
+      ...prev,
+      [criterionId]: formatScore(Math.round(adjusted * 100) / 100),
+    }));
+  };
+
+  // Helper to adjust penalty incrementally (+0.1, -0.1, +0.5, -0.5, +1.0, -1.0)
+  const adjustPenalty = (delta: number) => {
+    const current = parseFlexibleDecimal(rawPenalty) ?? 0;
+    const next = Math.max(0, Math.min(3.0, Math.round((current + delta) * 100) / 100));
+    setRawPenalty(next === 0 ? '' : formatScore(next));
+    if (next === 0) {
+      setPenaltyReason('');
+      setActiveReasonPreset('');
+    }
+  };
+
+  // Helper to directly set score from preset buttons
+  const setDirectScore = (criterionId: string, val: number) => {
+    setRawScores((prev) => ({
+      ...prev,
+      [criterionId]: formatScore(val),
+    }));
+  };
+
+  // Quick preset penalties
+  const setQuickPenalty = (val: number, reason: string) => {
+    setRawPenalty(formatScore(val));
+    setPenaltyReason(reason);
+    setActiveReasonPreset(reason);
+  };
+
+  const handleClearPenalty = () => {
+    setRawPenalty('');
+    setPenaltyReason('');
+    setActiveReasonPreset('');
+  };
+
+  // Handle final submission confirmation
+  const handleConfirmSubmit = async () => {
+    if (!currentDancer || !isFormValid) return;
+    setIsSubmitting(true);
+    try {
+      await onSubmitScore({
+        dancerId: currentDancer.id,
+        judgeId: currentUser.id,
+        judgeName: currentUser.name,
+        criteriaScores: parsedScores.scoresMap,
+        penalty: parsedPenalty.valid ? parsedPenalty.val : 0,
+        penaltyReason: penaltyReason.trim() || undefined,
+        totalCriteria: criteriaAverage,
+        finalScore: finalNetScore,
+        didNotShow: false,
+      });
+
+      setShowConfirmModal(false);
+      setShowSuccessToast(true);
+      setTimeout(() => setShowSuccessToast(false), 2500);
+
+      // Open popup with the NEXT 5 dancers as requested!
+      setShowUpcomingModal(true);
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  // Direct execution of marking a dancer absent with 0.00 pts
+  const executeMarkAbsent = async (dancerId: string) => {
+    const targetDancer = dancers.find((d) => d.id === dancerId);
+    if (!targetDancer) return;
+
+    if (onMarkAbsent) {
+      await onMarkAbsent(dancerId);
+    } else {
+      const zeroScores: Record<string, number> = {};
+      activeCriteria.forEach((c) => {
+        zeroScores[c.id] = 0;
+      });
+      await onSubmitScore({
+        dancerId,
+        judgeId: currentUser.id,
+        judgeName: currentUser.name,
+        criteriaScores: zeroScores,
+        penalty: 0,
+        penaltyReason: 'Artista o Grupo no se presentó',
+        totalCriteria: 0,
+        finalScore: 0,
+        didNotShow: true,
+      });
+    }
+
+    setAbsentNotification(`"${targetDancer.name}" marcado como "No se presentó" (0.00 pts).`);
+    setTimeout(() => setAbsentNotification(null), 3500);
+  };
+
+  // Safe handler for marking absent that checks for conflicts with other judges
+  const handleMarkDidNotShowWithSafety = async (dancerId: string) => {
+    const targetDancer = dancers.find((d) => d.id === dancerId);
+    if (!targetDancer) return;
+    const targetIndex = dancers.findIndex((d) => d.id === dancerId);
+
+    // Conflict Check: did other judges give valid scores (> 0) to this dancer?
+    const otherValidScores = existingScores.filter(
+      (s) => s.dancerId === dancerId && s.judgeId !== currentUser.id && !s.didNotShow && s.finalScore > 0
+    );
+
+    if (otherValidScores.length > 0) {
+      setDoubleSafetyAlert({
+        isOpen: true,
+        type: 'score_conflict_on_absent',
+        targetDancer,
+        targetDancerIndex: targetIndex,
+        conflictingJudges: otherValidScores.map((s) => ({
+          judgeName: s.judgeName,
+          didNotShow: false,
+          score: s.finalScore,
+        })),
+      });
+      return;
+    }
+
+    await executeMarkAbsent(dancerId);
+  };
+
+  // Safe submission handler checking if other judges marked absent
+  const handleInitiateSubmit = () => {
+    if (!currentDancer || !isFormValid) return;
+
+    // Conflict Check: did other judges mark this dancer as absent?
+    if (otherJudgesWhoMarkedAbsent.length > 0) {
+      setDoubleSafetyAlert({
+        isOpen: true,
+        type: 'absent_conflict_on_score',
+        targetDancer: currentDancer,
+        targetDancerIndex: selectedDancerIndex,
+        conflictingJudges: otherJudgesWhoMarkedAbsent.map((s) => ({
+          judgeName: s.judgeName,
+          didNotShow: true,
+        })),
+      });
+      return;
+    }
+
+    // No conflict: proceed to standard confirmation modal
+    setShowConfirmModal(true);
+  };
+
+  // Resolution 1: Judge accepts error, marks absent with 0 pts, and advances to the dancer actually on stage
+  const handleCorrectToAbsentAndAdvance = async () => {
+    if (!doubleSafetyAlert) return;
+    const { targetDancer, targetDancerIndex } = doubleSafetyAlert;
+    setDoubleSafetyAlert(null);
+    await executeMarkAbsent(targetDancer.id);
+    if (targetDancerIndex < dancers.length - 1) {
+      setSelectedDancerIndex(targetDancerIndex + 1);
+    }
+  };
+
+  // Resolution 2: Judge confirms that the dancer DID perform on stage (overrides warning)
+  const handleForceValidScoreSubmission = () => {
+    setDoubleSafetyAlert(null);
+    setShowConfirmModal(true);
+  };
+
+  // Resolution 3: Judge re-confirms that dancer did not show even though others scored
+  const handleForceAbsentSubmission = async () => {
+    if (!doubleSafetyAlert) return;
+    const { targetDancer } = doubleSafetyAlert;
+    setDoubleSafetyAlert(null);
+    await executeMarkAbsent(targetDancer.id);
+  };
+
+  // Handler for requesting a dancer change with Double Validation
+  const requestChangeDancer = (newIndex: number) => {
+    if (newIndex < 0 || newIndex >= dancers.length) return;
+    if (newIndex === selectedDancerIndex) return;
+
+    const target = dancers[newIndex];
+    if (!target) return;
+
+    // 1. Check if other judges active in this category & modality are currently evaluating a DIFFERENT dancer
+    const activeOtherPresences = Object.values(judgeActiveDancers || {}).filter(
+      (p) =>
+        p.judgeId !== currentUser.id &&
+        p.categoryId === category.id &&
+        p.modalityId === modality.id &&
+        Date.now() - new Date(p.timestamp).getTime() < 30 * 60 * 1000
+    );
+
+    const differingJudges = activeOtherPresences.filter((p) => p.dancerId !== target.id);
+
+    if (activeOtherPresences.length > 0 && differingJudges.length > 0) {
+      const consensusDancerId = differingJudges[0].dancerId;
+      const consensusIdx = dancers.findIndex((d) => d.id === consensusDancerId);
+      const consensusDancerObj = consensusIdx !== -1 ? dancers[consensusIdx] : undefined;
+
+      if (consensusDancerObj && consensusDancerObj.id !== target.id) {
+        setDoubleSafetyAlert({
+          isOpen: true,
+          type: 'different_dancer_on_change',
+          targetDancer: target,
+          targetDancerIndex: newIndex,
+          consensusDancer: consensusDancerObj,
+          consensusDancerIndex: consensusIdx,
+          conflictingJudges: differingJudges.map((j) => ({
+            judgeName: j.judgeName,
+            activeDancerName: j.dancerName,
+          })),
+        });
+        return;
+      }
+    }
+
+    // 2. Check if other judges already marked target as "No se presentó"
+    const othersMarkedTargetAbsent = existingScores.filter(
+      (s) => s.dancerId === target.id && s.judgeId !== currentUser.id && s.didNotShow
+    );
+
+    if (othersMarkedTargetAbsent.length > 0) {
+      setDoubleSafetyAlert({
+        isOpen: true,
+        type: 'absent_conflict_on_score',
+        targetDancer: target,
+        targetDancerIndex: newIndex,
+        conflictingJudges: othersMarkedTargetAbsent.map((s) => ({
+          judgeName: s.judgeName,
+          didNotShow: true,
+        })),
+      });
+      return;
+    }
+
+    // No conflict: select directly
+    setSelectedDancerIndex(newIndex);
+  };
+
+  // Resolution for different dancer on change: Go to what other judges are evaluating
+  const handleGoToConsensusDancer = () => {
+    if (!doubleSafetyAlert || doubleSafetyAlert.consensusDancerIndex === undefined) return;
+    const targetIdx = doubleSafetyAlert.consensusDancerIndex;
+    setDoubleSafetyAlert(null);
+    setSelectedDancerIndex(targetIdx);
+  };
+
+  // Resolution for different dancer on change: Mark target as absent and go to consensus
+  const handleMarkTargetAbsentAndGoToConsensus = async () => {
+    if (!doubleSafetyAlert) return;
+    const { targetDancer, consensusDancerIndex } = doubleSafetyAlert;
+    setDoubleSafetyAlert(null);
+    await executeMarkAbsent(targetDancer.id);
+    if (consensusDancerIndex !== undefined) {
+      setSelectedDancerIndex(consensusDancerIndex);
+    }
+  };
+
+  // Resolution for different dancer on change: Force selection of target dancer
+  const handleConfirmTargetDancer = () => {
+    if (!doubleSafetyAlert) return;
+    const { targetDancerIndex } = doubleSafetyAlert;
+    setDoubleSafetyAlert(null);
+    setSelectedDancerIndex(targetDancerIndex);
+  };
+
+  // The 5 upcoming dancers in sequence after the currently selected dancer
+  const upcomingFiveDancers = useMemo(() => {
+    const startIdx = selectedDancerIndex + 1;
+    return dancers.slice(startIdx, startIdx + 5);
+  }, [dancers, selectedDancerIndex]);
+
+  // Count how many dancers in this round are scored
+  const scoredDancerIds = useMemo(() => {
+    return new Set(
+      existingScores
+        .filter((s) => s.judgeId === currentUser.id)
+        .map((s) => s.dancerId)
+    );
+  }, [existingScores, currentUser.id]);
+
+  const totalScoredByJudge = dancers.filter((d) => scoredDancerIds.has(d.id)).length;
+  const totalAbsentByJudge = dancers.filter((d) => {
+    const s = existingScores.find((score) => score.dancerId === d.id && score.judgeId === currentUser.id);
+    return d.didNotShow || s?.didNotShow;
+  }).length;
+
+  // Filtered dancers for the quick selector
+  const filteredPickerDancers = useMemo(() => {
+    if (!dancerSearch.trim()) return dancers;
+    const q = dancerSearch.toLowerCase();
+    return dancers.filter(
+      (d) =>
+        d.name.toLowerCase().includes(q) ||
+        (d.studioOrCountry && d.studioOrCountry.toLowerCase().includes(q)) ||
+        d.bibNumber.includes(q)
+    );
+  }, [dancers, dancerSearch]);
+
+  // Dancers list for the Summary Board
+  const summaryDancerRows = useMemo(() => {
+    return dancers
+      .map((d, index) => {
+        const score = existingScores.find(
+          (s) => s.dancerId === d.id && s.judgeId === currentUser.id
+        );
+        const isAbsent = d.didNotShow || score?.didNotShow;
+        const isScored = !isAbsent && score !== undefined;
+        return {
+          dancer: d,
+          turnIndex: index + 1,
+          score,
+          isAbsent,
+          isScored,
+        };
+      })
+      .filter((row) => {
+        if (summaryFilter === 'scored') return row.isScored;
+        if (summaryFilter === 'pending') return !row.isScored && !row.isAbsent;
+        if (summaryFilter === 'absent') return row.isAbsent;
+        return true;
+      })
+      .filter((row) => {
+        if (!summarySearch.trim()) return true;
+        const q = summarySearch.toLowerCase();
+        return (
+          row.dancer.name.toLowerCase().includes(q) ||
+          (row.dancer.studioOrCountry && row.dancer.studioOrCountry.toLowerCase().includes(q))
+        );
+      });
+  }, [dancers, existingScores, currentUser.id, summaryFilter, summarySearch]);
+
+  // Export judge summary to Excel
+  const exportJudgeSummaryToExcel = () => {
+    const rows = dancers.map((d, idx) => {
+      const score = existingScores.find(
+        (s) => s.dancerId === d.id && s.judgeId === currentUser.id
+      );
+      const isAbsent = d.didNotShow || score?.didNotShow;
+
+      const rowData: Record<string, any> = {
+        'Turno': idx + 1,
+        'Artista / Grupo': d.name,
+        'Academia / Escuela': d.studioOrCountry || 'Independiente',
+        'Estado': isAbsent
+          ? 'Artista o Grupo no se presentó'
+          : score
+          ? 'Calificado'
+          : 'Pendiente',
+      };
+
+      if (showDorsal) {
+        rowData['Dorsal'] = d.bibNumber;
+      }
+
+      // Add criteria
+      activeCriteria.forEach((c) => {
+        const cScore = isAbsent ? 0 : score?.criteriaScores[c.id];
+        rowData[c.name] = cScore !== undefined ? formatScore(cScore) : '-';
+      });
+
+      rowData['Deducción Penalización'] = isAbsent ? '0.00' : score?.penalty ? `-${formatScore(score.penalty)}` : '0.00';
+      rowData['Motivo Falta'] = score?.penaltyReason || '-';
+      rowData['Puntaje Neto Final'] = isAbsent ? '0.00' : score ? formatScore(score.finalScore) : '-';
+
+      return rowData;
+    });
+
+    const ws = XLSX.utils.json_to_sheet(rows);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, 'Resumen Juez');
+    XLSX.writeFile(
+      wb,
+      `Resumen_Juez_${currentUser.name.replace(/\s+/g, '_')}_${category.name}_${modality.name}.xlsx`
+    );
+  };
+
+  if (!currentDancer) {
+    return (
+      <div className="max-w-md mx-auto p-8 text-center text-slate-300">
+        <p>No hay bailarines inscritos en esta modalidad.</p>
+        <button
+          onClick={onBackToCategories}
+          className="mt-4 px-4 py-2 bg-slate-800 rounded-xl text-white font-medium text-xs"
+        >
+          Volver a Categorías
+        </button>
+      </div>
+    );
+  }
+
+  const previousDancer = selectedDancerIndex > 0 ? dancers[selectedDancerIndex - 1] : null;
+  const nextDancer = selectedDancerIndex < dancers.length - 1 ? dancers[selectedDancerIndex + 1] : null;
+
+  return (
+    <div className="max-w-4xl mx-auto px-4 py-4 pb-44">
+      {/* Top Navigation & Round Info Bar - Fully Responsive Stacked on Mobile, Single Row on Desktop */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 mb-4 text-xs bg-slate-900/60 border border-slate-800/80 rounded-2xl p-2.5 sm:p-3">
+        {/* Row 1: Breadcrumb Navigation & Category Name */}
+        <div className="flex items-center justify-between gap-2 min-w-0 w-full md:w-auto">
+          <button
+            onClick={onBackToCategories}
+            className="text-amber-400 hover:text-amber-300 flex items-center gap-1 font-bold transition py-1 shrink-0"
+            title="Volver a la selección de categorías"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0" />
+            <span className="text-xs">Categorías</span>
+          </button>
+
+          <div className="text-center truncate px-2 min-w-0 flex-1">
+            <span className="text-slate-400 font-medium text-xs">
+              {category.name} <span className="text-slate-600">/</span>{' '}
+            </span>
+            <span className="text-white font-bold text-xs truncate">
+              {modality.name}
+            </span>
+          </div>
+
+          <button
+            onClick={onGoToPodium}
+            className="md:hidden text-amber-400 hover:text-amber-300 font-bold text-xs flex items-center gap-0.5 transition py-1 shrink-0"
+            title="Ir al Podio y Mesa de Debate"
+          >
+            <span>Podio</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+
+        {/* Row 2: Action Buttons (Resumen Progress Badge, Dorsal Toggle, & Podio on Desktop) */}
+        <div className="flex items-center justify-between md:justify-end gap-2 w-full md:w-auto pt-2 md:pt-0 border-t md:border-t-0 border-slate-800/60 min-w-0">
+          {/* Quick Resumen Button */}
+          <button
+            onClick={() => setShowSummaryModal(true)}
+            className="flex-1 md:flex-none px-2.5 py-1.5 rounded-xl bg-amber-400/10 hover:bg-amber-400/20 text-amber-300 border border-amber-500/30 text-xs font-bold flex items-center justify-center gap-1.5 transition min-w-0 truncate"
+            title="Ver resumen completo de calificaciones de la ronda"
+          >
+            <FileText className="w-3.5 h-3.5 shrink-0 text-amber-400" />
+            <span className="truncate">Resumen</span>
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black shrink-0">
+              {totalScoredByJudge}/{dancers.length}
+            </span>
+          </button>
+
+          {/* Dorsal Visibility Toggle (Salsa Mode) */}
+          <button
+            onClick={toggleDorsal}
+            className={`flex-1 md:flex-none px-2.5 py-1.5 rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 transition border min-w-0 truncate ${
+              showDorsal
+                ? 'bg-slate-800 text-slate-200 border-slate-700'
+                : 'bg-emerald-950/60 text-emerald-300 border-emerald-800/60'
+            }`}
+            title={showDorsal ? 'Ocultar dorsales (Modo Salsa)' : 'Mostrar dorsales'}
+          >
+            {showDorsal ? <Eye className="w-3.5 h-3.5 shrink-0" /> : <EyeOff className="w-3.5 h-3.5 shrink-0 text-emerald-400" />}
+            <span className="truncate">{showDorsal ? 'Dorsal Visible' : 'Modo Salsa'}</span>
+          </button>
+
+          {/* Desktop Podio Button */}
+          <button
+            onClick={onGoToPodium}
+            className="hidden md:flex text-amber-400 hover:text-amber-300 font-bold text-xs items-center gap-1 transition py-1 shrink-0 ml-1"
+            title="Ir al Podio y Mesa de Debate"
+          >
+            <span>Podio</span>
+            <ChevronRight className="w-4 h-4 shrink-0" />
+          </button>
+        </div>
+      </div>
+
+      {/* Main Dancer Header - Centered Name & School */}
+      <div className="p-4 sm:p-6 rounded-3xl bg-slate-900 border border-slate-800 shadow-xl mb-4 relative z-30">
+        {/* Background glow isolated with overflow-hidden */}
+        <div className="absolute inset-0 overflow-hidden rounded-3xl pointer-events-none">
+          <div className="absolute top-0 left-1/2 -translate-x-1/2 w-64 h-24 bg-amber-500/10 blur-3xl rounded-full" />
+        </div>
+
+        {/* Quick Search Dropdown Component without Dorsals, with Pending Counter and 'No se presentó' state */}
+        <QuickDancerDropdown
+          dancers={dancers}
+          selectedIndex={selectedDancerIndex}
+          onSelectDancer={requestChangeDancer}
+          existingScores={existingScores}
+          currentUserId={currentUser.id}
+          onMarkAbsent={handleMarkDidNotShowWithSafety}
+          showDorsal={showDorsal}
+        />
+
+        {/* Centered Artist Name & Centered School Name */}
+        <div className="text-center py-2 px-2">
+          {showDorsal && currentDancer.bibNumber && (
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-400 text-slate-950 font-black text-xs mb-2 shadow-sm">
+              <span>Dorsal #{currentDancer.bibNumber}</span>
+            </div>
+          )}
+
+          <h2 className="text-2xl sm:text-3xl font-black text-white tracking-tight leading-tight">
+            {currentDancer.name}
+          </h2>
+
+          {currentDancer.studioOrCountry ? (
+            <p className="text-sm sm:text-base font-semibold text-amber-400 mt-1">
+              {currentDancer.studioOrCountry}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-400 mt-1 italic">
+              Artista Independiente / Sin Escuela registrada
+            </p>
+          )}
+
+          <div className="mt-3 flex items-center justify-center flex-wrap gap-2 text-xs">
+            <span className="px-3 py-1 rounded-full bg-slate-800 text-slate-300 font-mono">
+              Turno {selectedDancerIndex + 1} de {dancers.length}
+            </span>
+
+            {existingScoreForDancer && (
+              <span
+                className={`px-3 py-1 rounded-full font-bold flex items-center gap-1.5 ${
+                  existingScoreForDancer.didNotShow
+                    ? 'bg-rose-950/70 text-rose-300 border border-rose-800'
+                    : 'bg-emerald-950/70 text-emerald-300 border border-emerald-800'
+                }`}
+              >
+                {existingScoreForDancer.didNotShow ? (
+                  <>
+                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
+                    <span>No se presentó (0.00 pts)</span>
+                  </>
+                ) : (
+                  <>
+                    <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
+                    <span>Ya calificado ({formatScore(existingScoreForDancer.finalScore)} pts)</span>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Previous and Next Navigation Bar with Artist Name Previews */}
+        <div className="flex items-center justify-between gap-2 mt-4 pt-4 border-t border-slate-800/80">
+          <button
+            type="button"
+            onClick={() => requestChangeDancer(selectedDancerIndex - 1)}
+            disabled={selectedDancerIndex === 0}
+            className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-750 disabled:opacity-30 disabled:cursor-not-allowed text-slate-300 text-xs font-semibold transition flex items-center justify-start gap-1.5 truncate"
+            title="Participante anterior"
+          >
+            <ChevronLeft className="w-4 h-4 shrink-0 text-amber-400" />
+            <span className="truncate">
+              {previousDancer ? previousDancer.name : 'Inicio'}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setShowDancerPicker(true)}
+            className="px-3 py-2 rounded-xl bg-slate-800/60 hover:bg-slate-800 text-slate-400 hover:text-white text-xs font-mono transition shrink-0"
+            title="Ver lista completa de participantes"
+          >
+            {selectedDancerIndex + 1}/{dancers.length}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => requestChangeDancer(selectedDancerIndex + 1)}
+            disabled={selectedDancerIndex === dancers.length - 1}
+            className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-750 disabled:opacity-30 disabled:cursor-not-allowed text-slate-300 text-xs font-semibold transition flex items-center justify-end gap-1.5 truncate"
+            title="Siguiente participante"
+          >
+            <span className="truncate">
+              {nextDancer ? nextDancer.name : 'Fin'}
+            </span>
+            <ChevronRight className="w-4 h-4 shrink-0 text-amber-400" />
+          </button>
+        </div>
+      </div>
+
+      {/* LIVE CROSS-JUDGE CONSENSUS WARNING BANNER (SEGURO EN VIVO) */}
+      {otherJudgesWhoMarkedAbsent.length > 0 && !existingScoreForDancer && (
+        <div className="p-4 rounded-3xl bg-amber-950/40 border-2 border-amber-500/60 text-amber-200 mb-4 shadow-xl animate-in fade-in">
+          <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+            <div className="flex items-start sm:items-center gap-3">
+              <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0 mt-0.5 sm:mt-0 shadow-md">
+                <AlertTriangle className="w-5 h-5 text-amber-400 animate-pulse" />
+              </div>
+              <div>
+                <h4 className="font-black text-white text-xs sm:text-sm flex items-center gap-2">
+                  <span>¡Alerta de Jurado! Otros jueces marcaron: NO SE PRESENTÓ</span>
+                  <span className="px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-[10px] font-bold">
+                    {otherJudgesWhoMarkedAbsent.length} {otherJudgesWhoMarkedAbsent.length === 1 ? 'juez' : 'jueces'}
+                  </span>
+                </h4>
+                <p className="text-[11px] sm:text-xs text-amber-300/90 mt-0.5">
+                  {otherJudgesWhoMarkedAbsent.map((s) => s.judgeName).join(', ')} ya registraron que este participante no salió a pista.
+                  Si estás evaluando a quien baila ahora, verifica si corresponde al siguiente artista ({nextDancer?.name || 'siguiente en orden'}).
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 w-full sm:w-auto self-end sm:self-center shrink-0">
+              <button
+                type="button"
+                onClick={() => handleMarkDidNotShowWithSafety(currentDancer.id)}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-md transition flex items-center justify-center gap-1.5 active:scale-95"
+              >
+                <UserX className="w-3.5 h-3.5" />
+                <span>Marcar "No se presentó" (0 pts)</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Rules Notice & Progress */}
+      <div className="mb-4 flex items-center justify-between text-[11px] text-slate-400 bg-slate-900/60 border border-slate-800 px-3.5 py-2.5 rounded-2xl">
+        <span className="flex items-center gap-1.5">
+          <Info className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+          Puntuación por criterio: <strong>5.00 a 10.00</strong> (soporta punto y coma decimal).
+        </span>
+        <button
+          onClick={() => setShowSummaryModal(true)}
+          className="text-amber-400 hover:text-amber-300 font-mono font-bold underline"
+        >
+          {totalScoredByJudge}/{dancers.length} calificados
+        </button>
+      </div>
+
+      {/* Criteria Scoring Form (With expanded -2, -1, -0.5, -0.25, -0.1 and presets) */}
+      <div className="space-y-3.5 mb-6">
+        {activeCriteria.map((criterion, index) => {
+          const currentValStr = rawScores[criterion.id] ?? '';
+          const currentValNum = parsedScores.scoresMap[criterion.id] ?? 8.0;
+          const error = parsedScores.errorsMap[criterion.id];
+
+          return (
+            <div
+              key={criterion.id}
+              className={`p-4 rounded-3xl bg-slate-900 border transition-all ${
+                error
+                  ? 'border-rose-500/80 bg-rose-950/20'
+                  : 'border-slate-800 hover:border-slate-700 shadow-md'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-3 mb-2.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="w-6 h-6 rounded-full bg-slate-800 text-amber-400 text-xs font-black flex items-center justify-center font-mono shrink-0">
+                    {index + 1}
+                  </span>
+                  <label
+                    htmlFor={`crit-input-${criterion.id}`}
+                    className="text-xs sm:text-sm font-bold text-white leading-tight"
+                  >
+                    {criterion.name}
+                  </label>
+                </div>
+
+                {/* Score Input Box accepting . and , */}
+                <div className="flex items-center gap-1 shrink-0">
+                  <input
+                    id={`crit-input-${criterion.id}`}
+                    type="text"
+                    inputMode="decimal"
+                    value={currentValStr}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setRawScores((prev) => ({ ...prev, [criterion.id]: val }));
+                    }}
+                    placeholder="8.00"
+                    className={`w-20 text-center py-1.5 px-2 font-mono font-black text-base rounded-xl border focus:outline-hidden transition ${
+                      error
+                        ? 'border-rose-500 text-rose-300 bg-rose-950/40'
+                        : 'border-slate-700 bg-slate-950 text-amber-400 focus:border-amber-400 focus:ring-1 focus:ring-amber-400'
+                    }`}
+                  />
+                  <span className="text-[10px] text-slate-500 font-mono">pts</span>
+                </div>
+              </div>
+
+              {/* Direct Quick Presets Bar (5.0, 6.0, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0) */}
+              <div className="flex items-center gap-1 overflow-x-auto py-1 scrollbar-none mb-2">
+                <span className="text-[10px] text-slate-500 mr-1 shrink-0 font-medium">Nota rápida:</span>
+                {[5.0, 6.0, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0].map((presetVal) => {
+                  const isActive = currentValStr === formatScore(presetVal);
+                  return (
+                    <button
+                      key={presetVal}
+                      type="button"
+                      onClick={() => setDirectScore(criterion.id, presetVal)}
+                      className={`h-6 px-2 rounded-md text-[11px] font-mono font-semibold transition shrink-0 ${
+                        isActive
+                          ? 'bg-amber-400 text-slate-950 font-black'
+                          : 'bg-slate-950 hover:bg-slate-800 text-slate-300 border border-slate-800'
+                      }`}
+                    >
+                      {presetVal.toFixed(1)}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Expanded Touch Stepper Buttons: -2, -1, -0.5, -0.25, -0.1 and +0.1, +0.25, +0.5, +1, +2 */}
+              <div className="flex items-center justify-between gap-1 pt-2 border-t border-slate-800/60 overflow-x-auto scrollbar-none">
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="text-[10px] text-slate-500 mr-0.5">Restar:</span>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, -2.0)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[30px]"
+                    title="Restar 2 puntos"
+                  >
+                    -2
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, -1.0)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[30px]"
+                    title="Restar 1 punto"
+                  >
+                    -1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, -0.5)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[32px]"
+                    title="Restar 0.5 puntos"
+                  >
+                    -0.5
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, -0.25)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[36px]"
+                    title="Restar 0.25 puntos"
+                  >
+                    -0.25
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, -0.1)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[32px]"
+                    title="Restar 0.1 puntos"
+                  >
+                    -0.1
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1 shrink-0">
+                  <span className="text-[10px] text-amber-500/80 mr-0.5">Sumar:</span>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, 0.1)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[32px]"
+                    title="Sumar 0.1 puntos"
+                  >
+                    +0.1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, 0.25)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[36px]"
+                    title="Sumar 0.25 puntos"
+                  >
+                    +0.25
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, 0.5)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[32px]"
+                    title="Sumar 0.5 puntos"
+                  >
+                    +0.5
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, 1.0)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[30px]"
+                    title="Sumar 1 punto"
+                  >
+                    +1
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => adjustScore(criterion.id, 2.0)}
+                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[30px]"
+                    title="Sumar 2 puntos"
+                  >
+                    +2
+                  </button>
+                </div>
+              </div>
+
+              {error && (
+                <p className="text-[11px] text-rose-400 mt-2 font-medium">
+                  {error}
+                </p>
+              )}
+            </div>
+          );
+        })}
+      </div>
+
+      {/* Penalty Box / Cajón de Penalización (0.3 a 3.0) */}
+      <div className="p-4 sm:p-5 rounded-3xl bg-amber-950/20 border border-amber-500/30 mb-8">
+        <div className="flex items-start justify-between gap-3 mb-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-amber-400" />
+              <h3 className="text-sm sm:text-base font-bold text-amber-300">
+                Cajón de Penalización / Deducción
+              </h3>
+            </div>
+            <p className="text-xs text-amber-200/70 mt-0.5">
+              Rango reglamentario de <strong>0.3 a 3.0</strong> (admite punto o coma). Se descuenta de la nota final.
+            </p>
+          </div>
+
+          {rawPenalty.trim() !== '' && (
+            <button
+              onClick={handleClearPenalty}
+              className="text-[11px] font-semibold text-amber-400 hover:text-amber-200 flex items-center gap-1 transition"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Quitar</span>
+            </button>
+          )}
+        </div>
+
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-3">
+          <div className="relative w-full sm:w-44">
+            <input
+              type="text"
+              inputMode="decimal"
+              value={rawPenalty}
+              onChange={(e) => setRawPenalty(e.target.value)}
+              placeholder="0.00"
+              className={`w-full py-2 px-3 font-mono font-black text-lg text-center rounded-2xl border focus:outline-hidden transition ${
+                !parsedPenalty.valid
+                  ? 'border-rose-500 bg-rose-950/40 text-rose-300'
+                  : rawPenalty.trim() !== ''
+                  ? 'border-amber-400 bg-amber-950/40 text-amber-300 font-bold'
+                  : 'border-slate-700 bg-slate-950 text-slate-300 focus:border-amber-400'
+              }`}
+            />
+            <span className="absolute right-3 top-2.5 text-xs text-slate-500 font-mono">
+              pts
+            </span>
+          </div>
+
+          <input
+            type="text"
+            value={penaltyReason}
+            onChange={(e) => setPenaltyReason(e.target.value)}
+            placeholder="Motivo de la falta (opcional)..."
+            className="flex-1 py-2 px-3 bg-slate-950 border border-slate-700 rounded-2xl text-xs text-slate-200 placeholder-slate-500 focus:outline-hidden focus:border-amber-400"
+          />
+        </div>
+
+        {!parsedPenalty.valid && (
+          <p className="text-xs text-rose-400 mb-3 font-medium">
+            {parsedPenalty.error}
+          </p>
+        )}
+
+        {/* Granular Incremental Adjustment Buttons (+0.1, -0.1, +0.5, -0.5, +1, -1) */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-500/20 mb-2">
+          <span className="text-[11px] text-amber-300 font-bold mr-1">
+            Ajuste Deducción:
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => adjustPenalty(-1.0)}
+              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-rose-300 border border-rose-800/60 text-xs font-mono font-bold transition active:scale-95"
+              title="Reducir deducción en 1.0 punto"
+            >
+              -1
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustPenalty(-0.5)}
+              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-rose-300 border border-rose-800/60 text-xs font-mono font-bold transition active:scale-95"
+              title="Reducir deducción en 0.5 puntos"
+            >
+              -0.5
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustPenalty(-0.1)}
+              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-rose-300 border border-rose-800/60 text-xs font-mono font-bold transition active:scale-95"
+              title="Reducir deducción en 0.1 puntos"
+            >
+              -0.1
+            </button>
+          </div>
+
+          <span className="text-slate-600 font-bold mx-0.5">|</span>
+
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => adjustPenalty(0.1)}
+              className="h-7 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-600/60 text-xs font-mono font-bold transition active:scale-95"
+              title="Aumentar deducción en 0.1 puntos"
+            >
+              +0.1
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustPenalty(0.5)}
+              className="h-7 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-600/60 text-xs font-mono font-bold transition active:scale-95"
+              title="Aumentar deducción en 0.5 puntos"
+            >
+              +0.5
+            </button>
+            <button
+              type="button"
+              onClick={() => adjustPenalty(1.0)}
+              className="h-7 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-600/60 text-xs font-mono font-bold transition active:scale-95"
+              title="Aumentar deducción en 1.0 punto"
+            >
+              +1
+            </button>
+          </div>
+        </div>
+
+        {/* Quick Penalty Presets */}
+        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-500/20">
+          <span className="text-[11px] text-amber-400/80 mr-1 font-medium">Preajustes comunes:</span>
+          {[
+            { val: 0.3, label: '-0.3 (Tiempo leve)', reason: 'Exceso/defecto leve de tiempo' },
+            { val: 0.5, label: '-0.5 (Caída de objeto)', reason: 'Caída de utilería o accesorio' },
+            { val: 1.0, label: '-1.0 (Caída/Falta)', reason: 'Caída de bailarín / falta técnica' },
+            { val: 1.5, label: '-1.5 (Vestuario)', reason: 'Falta al código de vestuario' },
+            { val: 2.0, label: '-2.0 (Elemento prohibido)', reason: 'Acrobacia o elemento no permitido' },
+            { val: 3.0, label: '-3.0 (Máxima)', reason: 'Infracción reglamentaria grave' },
+          ].map((preset) => (
+            <button
+              key={preset.val}
+              type="button"
+              onClick={() => setQuickPenalty(preset.val, preset.reason)}
+              className={`px-2.5 py-1 text-xs font-mono font-medium rounded-xl transition active:scale-95 ${
+                rawPenalty === formatScore(preset.val)
+                  ? 'bg-amber-400 text-slate-950 font-bold'
+                  : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/30'
+              }`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Sticky Bottom Summary Bar & Action */}
+      <div className="fixed bottom-0 left-0 right-0 z-30 bg-slate-950/95 backdrop-blur-md border-t border-slate-800 p-2 sm:p-3.5 shadow-2xl max-w-full overflow-hidden">
+        <div className="max-w-4xl mx-auto flex flex-col gap-2 min-w-0 w-full">
+          {/* Top Row: Live Score Metrics (Promedio Base, Deducción & Puntaje Neto Final) */}
+          <div className="flex items-center justify-between gap-1.5 sm:gap-4 bg-slate-900/90 border border-slate-800/90 rounded-2xl px-2.5 py-2 sm:px-4 sm:py-2.5 shadow-inner min-w-0 w-full">
+            <div className="flex items-center gap-2 sm:gap-5 min-w-0 truncate">
+              <div className="min-w-0 truncate">
+                <span className="text-[9px] sm:text-xs text-slate-400 uppercase tracking-wider font-semibold block truncate">
+                  Promedio Base ({activeCriteria.length})
+                </span>
+                <span className="text-xs sm:text-lg font-mono font-bold text-slate-200 block">
+                  {formatScore(criteriaAverage)}
+                </span>
+              </div>
+
+              {parsedPenalty.valid && parsedPenalty.val > 0 && (
+                <div className="pl-2 sm:pl-3 border-l border-slate-800 min-w-0 truncate">
+                  <span className="text-[9px] sm:text-xs text-amber-400 uppercase tracking-wider font-semibold block truncate">
+                    Deducción
+                  </span>
+                  <span className="text-xs sm:text-lg font-mono font-bold text-amber-400 block">
+                    -{formatScore(parsedPenalty.val)}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            <div className="pl-2 sm:pl-3 border-l-2 border-amber-400/80 text-right shrink-0">
+              <span className="text-[9px] sm:text-xs text-amber-400 uppercase tracking-wider font-black block truncate">
+                Puntaje Neto Final
+              </span>
+              <span className="text-base sm:text-2xl font-mono font-black text-white leading-tight block">
+                {formatScore(finalNetScore)}
+              </span>
+            </div>
+          </div>
+
+          {/* Bottom Row: Actions (Resumen de Calificación & Enviar / Actualizar Nota) */}
+          <div className="grid grid-cols-2 gap-2 w-full min-w-0">
+            <button
+              type="button"
+              onClick={() => setShowSummaryModal(true)}
+              className="h-11 sm:h-12 px-2 sm:px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700/80 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 transition active:scale-95 w-full min-w-0"
+              title="Abrir resumen de calificaciones de la ronda"
+            >
+              <FileText className="w-4 h-4 text-amber-400 shrink-0" />
+              <span className="truncate sm:hidden">Resumen</span>
+              <span className="truncate hidden sm:inline">Resumen de Calificación</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={!isFormValid || isSubmitting}
+              onClick={handleInitiateSubmit}
+              className="h-11 sm:h-12 px-2 sm:px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-amber-500/20 active:scale-95 transition w-full min-w-0"
+            >
+              <Send className="w-4 h-4 shrink-0" />
+              <span className="truncate sm:hidden">
+                {existingScoreForDancer ? 'Actualizar' : 'Enviar'}
+              </span>
+              <span className="truncate hidden sm:inline">
+                {existingScoreForDancer ? 'Actualizar Nota' : 'Enviar Calificación'}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Confirmation Modal */}
+      {showConfirmModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl text-slate-100">
+            <div className="flex items-center gap-2 mb-4 pb-3 border-b border-slate-800">
+              <Sparkles className="w-5 h-5 text-amber-400" />
+              <h3 className="text-lg font-bold text-white">Confirmar Envío de Calificación</h3>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 mb-4 space-y-2">
+              <div className="text-center py-1">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                  Participante
+                </span>
+                <span className="text-base font-black text-white block">
+                  {currentDancer.name}
+                </span>
+                {currentDancer.studioOrCountry && (
+                  <span className="text-xs text-amber-400 font-medium block">
+                    {currentDancer.studioOrCountry}
+                  </span>
+                )}
+                {showDorsal && (
+                  <span className="text-[11px] text-slate-500 font-mono mt-0.5 block">
+                    Dorsal #{currentDancer.bibNumber}
+                  </span>
+                )}
+              </div>
+
+              <div className="pt-2 border-t border-slate-800/80 space-y-1.5 text-xs">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Categoría / Modalidad:</span>
+                  <span className="text-slate-200">
+                    {category.name} / {modality.name}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Juez evaluador:</span>
+                  <span className="font-semibold text-amber-400">{currentUser.name}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Promedio Criterios Base:</span>
+                  <span className="font-mono font-semibold text-slate-200">
+                    {formatScore(criteriaAverage)} pts
+                  </span>
+                </div>
+
+                {parsedPenalty.valid && parsedPenalty.val > 0 && (
+                  <div className="flex justify-between text-amber-400">
+                    <span>
+                      Deducción Penalización ({penaltyReason || 'Falta reglamentaria'}):
+                    </span>
+                    <span className="font-mono font-bold">
+                      -{formatScore(parsedPenalty.val)} pts
+                    </span>
+                  </div>
+                )}
+
+                <div className="flex justify-between text-sm font-bold pt-2 border-t border-slate-800 text-white">
+                  <span>Puntaje Neto Final:</span>
+                  <span className="text-lg font-mono text-amber-400 font-black">
+                    {formatScore(finalNetScore)} pts
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <p className="text-xs text-slate-400 mb-5 leading-relaxed">
+              Al confirmar, tu nota quedará registrada en el sistema. A continuación podrás elegir al siguiente artista o marcar inasistencias.
+            </p>
+
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setShowConfirmModal(false)}
+                className="flex-1 py-3 rounded-2xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-xs transition"
+              >
+                Volver a Revisar
+              </button>
+
+              <button
+                type="button"
+                disabled={isSubmitting}
+                onClick={handleConfirmSubmit}
+                className="flex-1 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-md transition flex items-center justify-center gap-1.5"
+              >
+                <CheckCircle className="w-4 h-4" />
+                <span>{isSubmitting ? 'Guardando...' : 'Confirmar Envío'}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* POPUP CON LOS 5 PRÓXIMOS ARTISTAS O GRUPOS (Con opción de selección o 'No se presenta') */}
+      {showUpcomingModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-in fade-in">
+          <div className="w-full max-w-xl bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl text-slate-100 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
+              <div className="flex items-center gap-2">
+                <CheckCircle className="w-5 h-5 text-emerald-400" />
+                <div>
+                  <h3 className="text-base sm:text-lg font-black text-white leading-tight">
+                    ¡Calificación Guardada! Próximos en Tarima
+                  </h3>
+                  <p className="text-xs text-slate-400">
+                    Listado de los siguientes participantes en orden de presentación
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={() => setShowUpcomingModal(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-amber-300/90 bg-amber-950/30 border border-amber-500/20 px-3 py-2 rounded-xl mb-3">
+              Selecciona el siguiente artista a calificar o marca <strong>"No se presenta"</strong> si no asistió (el sistema le asignará 0 automáticamente).
+            </p>
+
+            {/* List of the Next 5 Artists */}
+            <div className="flex-1 overflow-y-auto space-y-2.5 pr-1 mb-4">
+              {upcomingFiveDancers.length === 0 ? (
+                <div className="p-6 text-center bg-slate-950 rounded-2xl border border-slate-800 text-slate-400 text-xs">
+                  <Sparkles className="w-6 h-6 text-amber-400 mx-auto mb-2" />
+                  <p className="font-bold text-white">¡Has llegado al final de la ronda!</p>
+                  <p className="text-slate-400 mt-1">
+                    No hay más participantes posteriores en esta modalidad. Puedes revisar el resumen completo o ir al podio.
+                  </p>
+                </div>
+              ) : (
+                upcomingFiveDancers.map((dancer, relativeIdx) => {
+                  const absoluteIdx = selectedDancerIndex + 1 + relativeIdx;
+                  const dancerScore = existingScores.find(
+                    (s) => s.dancerId === dancer.id && s.judgeId === currentUser.id
+                  );
+                  const isAbsent = dancer.didNotShow || dancerScore?.didNotShow;
+                  const isScored = !isAbsent && dancerScore !== undefined;
+
+                  return (
+                    <div
+                      key={dancer.id}
+                      className={`p-3.5 rounded-2xl border transition flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                        isAbsent
+                          ? 'bg-rose-950/20 border-rose-900/40 opacity-75'
+                          : isScored
+                          ? 'bg-emerald-950/20 border-emerald-800/40'
+                          : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                      }`}
+                    >
+                      <div className="flex items-center gap-3">
+                        <span className="w-8 h-8 rounded-xl bg-slate-800 text-slate-300 font-mono font-bold text-xs flex items-center justify-center shrink-0">
+                          #{absoluteIdx + 1}
+                        </span>
+
+                        <div className="truncate">
+                          <h4 className="text-sm font-black text-white truncate">
+                            {dancer.name}
+                          </h4>
+                          <p className="text-xs text-amber-400 font-medium truncate">
+                            {dancer.studioOrCountry || 'Artista Independiente'}
+                          </p>
+                          {showDorsal && (
+                            <span className="text-[10px] text-slate-500 font-mono">
+                              Dorsal #{dancer.bibNumber}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Status & Actions */}
+                      <div className="flex items-center gap-2 self-end sm:self-center shrink-0">
+                        {isAbsent ? (
+                          <span className="px-3 py-1 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-xs font-bold flex items-center gap-1">
+                            <UserX className="w-3.5 h-3.5" />
+                            <span>No se presentó (0 pts)</span>
+                          </span>
+                        ) : isScored ? (
+                          <div className="flex items-center gap-2">
+                            <span className="px-2.5 py-1 rounded-lg bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs font-bold font-mono">
+                              {formatScore(dancerScore.finalScore)} pts
+                            </span>
+                            <button
+                              onClick={() => {
+                                requestChangeDancer(absoluteIdx);
+                                setShowUpcomingModal(false);
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-white text-xs font-bold transition"
+                            >
+                              Editar
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={() => handleMarkDidNotShowWithSafety(dancer.id)}
+                              className="px-2.5 py-1.5 rounded-xl bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/80 text-xs font-bold flex items-center gap-1 transition active:scale-95"
+                              title="Marcar como inasistencia y asignar 0 puntos automáticamente"
+                            >
+                              <UserX className="w-3.5 h-3.5" />
+                              <span>No se presenta</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => {
+                                requestChangeDancer(absoluteIdx);
+                                setShowUpcomingModal(false);
+                              }}
+                              className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black shadow-md flex items-center gap-1 transition active:scale-95"
+                            >
+                              <Check className="w-3.5 h-3.5" />
+                              <span>Calificar</span>
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-2 text-xs">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowUpcomingModal(false);
+                  setShowSummaryModal(true);
+                }}
+                className="w-full sm:w-auto px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold transition flex items-center justify-center gap-1.5"
+              >
+                <FileText className="w-4 h-4 text-amber-400" />
+                <span>Ver Resumen de Calificaciones</span>
+              </button>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => setShowUpcomingModal(false)}
+                  className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-slate-800/80 hover:bg-slate-800 text-slate-400 hover:text-white font-semibold transition"
+                >
+                  Cerrar
+                </button>
+
+                {nextDancer && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      requestChangeDancer(selectedDancerIndex + 1);
+                      setShowUpcomingModal(false);
+                    }}
+                    className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black transition flex items-center justify-center gap-1"
+                  >
+                    <span>Siguiente en orden</span>
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* QUICK DANCER PICKER DRAWER / MODAL */}
+      {showDancerPicker && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
+          <div className="w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-5 shadow-2xl text-slate-100 max-h-[85vh] flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800 mb-3">
+              <div className="flex items-center gap-2">
+                <Users className="w-5 h-5 text-amber-400" />
+                <h3 className="text-base font-bold text-white">
+                  Seleccionar Artista o Grupo
+                </h3>
+              </div>
+              <button
+                onClick={() => setShowDancerPicker(false)}
+                className="p-1 rounded-lg text-slate-400 hover:text-white transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Search Input */}
+            <div className="relative mb-3">
+              <Search className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
+              <input
+                type="text"
+                placeholder="Buscar por nombre o academia..."
+                value={dancerSearch}
+                onChange={(e) => setDancerSearch(e.target.value)}
+                className="w-full pl-9 pr-3 py-2 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-hidden focus:border-amber-400"
+              />
+            </div>
+
+            {/* Dancers List */}
+            <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
+              {filteredPickerDancers.map((d) => {
+                const globalIndex = dancers.findIndex((orig) => orig.id === d.id);
+                const score = existingScores.find(
+                  (s) => s.dancerId === d.id && s.judgeId === currentUser.id
+                );
+                const isCurrent = globalIndex === selectedDancerIndex;
+                const isAbsent = d.didNotShow || score?.didNotShow;
+                const isScored = !isAbsent && score !== undefined;
+
+                return (
+                  <button
+                    key={d.id}
+                    onClick={() => {
+                      requestChangeDancer(globalIndex);
+                      setShowDancerPicker(false);
+                    }}
+                    className={`w-full text-left p-3 rounded-2xl border transition flex items-center justify-between gap-3 ${
+                      isCurrent
+                        ? 'bg-amber-400/10 border-amber-400 ring-1 ring-amber-400'
+                        : isAbsent
+                        ? 'bg-rose-950/20 border-rose-900/40 hover:border-rose-700'
+                        : isScored
+                        ? 'bg-emerald-950/20 border-emerald-800/40 hover:border-emerald-700'
+                        : 'bg-slate-950 border-slate-800 hover:border-slate-700'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 truncate">
+                      <span className="w-7 h-7 rounded-xl bg-slate-800 text-slate-300 font-mono font-bold text-xs flex items-center justify-center shrink-0">
+                        {globalIndex + 1}
+                      </span>
+                      <div className="truncate">
+                        <span className="font-bold text-white text-xs block truncate">
+                          {d.name}
+                        </span>
+                        <span className="text-[11px] text-amber-400 font-medium block truncate">
+                          {d.studioOrCountry || 'Independiente'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="shrink-0 flex items-center gap-1.5">
+                      {isAbsent ? (
+                        <span className="text-[10px] font-bold text-rose-400 bg-rose-950 px-2 py-0.5 rounded-full border border-rose-800">
+                          No se presentó
+                        </span>
+                      ) : isScored ? (
+                        <span className="text-[10px] font-mono font-bold text-emerald-400 bg-emerald-950 px-2 py-0.5 rounded-full border border-emerald-800">
+                          {formatScore(score.finalScore)} pts
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-semibold text-slate-500 bg-slate-800 px-2 py-0.5 rounded-full">
+                          Pendiente
+                        </span>
+                      )}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* FULL RESUMEN DE CALIFICACIONES MODAL (Allows quick edits before final submission) */}
+      {showSummaryModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-6 bg-black/90 backdrop-blur-md">
+          <div className="w-full max-w-4xl bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-6 shadow-2xl text-slate-100 max-h-[92vh] flex flex-col">
+            {/* Modal Header */}
+            <div className="flex items-center justify-between pb-4 border-b border-slate-800 mb-4">
+              <div>
+                <div className="flex items-center gap-2">
+                  <FileText className="w-5 h-5 text-amber-400" />
+                  <h3 className="text-lg sm:text-xl font-black text-white">
+                    Resumen de Calificaciones de la Ronda
+                  </h3>
+                </div>
+                <p className="text-xs text-slate-400 mt-0.5">
+                  {category.name} <span className="text-slate-600">/</span> {modality.name} · Evaluador:{' '}
+                  <span className="text-amber-400 font-semibold">{currentUser.name}</span>
+                </p>
+              </div>
+
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={exportJudgeSummaryToExcel}
+                  className="px-3 py-1.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 border border-emerald-800 text-xs font-bold flex items-center gap-1.5 transition"
+                  title="Descargar este resumen a Excel"
+                >
+                  <FileSpreadsheet className="w-4 h-4" />
+                  <span className="hidden sm:inline">Exportar Excel</span>
+                </button>
+
+                <button
+                  onClick={() => setShowSummaryModal(false)}
+                  className="p-1.5 rounded-xl bg-slate-800 text-slate-400 hover:text-white transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Quick Stats & Progress */}
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
+              <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 text-center">
+                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                  Total Artistas
+                </span>
+                <span className="text-lg font-black text-white font-mono">
+                  {dancers.length}
+                </span>
+              </div>
+              <div className="p-3 rounded-2xl bg-emerald-950/30 border border-emerald-800/40 text-center">
+                <span className="text-[10px] text-emerald-400 uppercase tracking-wider block">
+                  Calificados
+                </span>
+                <span className="text-lg font-black text-emerald-300 font-mono">
+                  {totalScoredByJudge}
+                </span>
+              </div>
+              <div className="p-3 rounded-2xl bg-amber-950/30 border border-amber-800/40 text-center">
+                <span className="text-[10px] text-amber-400 uppercase tracking-wider block">
+                  Pendientes
+                </span>
+                <span className="text-lg font-black text-amber-300 font-mono">
+                  {dancers.length - totalScoredByJudge - totalAbsentByJudge}
+                </span>
+              </div>
+              <div className="p-3 rounded-2xl bg-rose-950/30 border border-rose-800/40 text-center">
+                <span className="text-[10px] text-rose-400 uppercase tracking-wider block">
+                  No se presentaron
+                </span>
+                <span className="text-lg font-black text-rose-300 font-mono">
+                  {totalAbsentByJudge}
+                </span>
+              </div>
+            </div>
+
+            {/* Filters Bar */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 mb-3">
+              <div className="flex items-center gap-1 text-xs">
+                {(['all', 'scored', 'pending', 'absent'] as const).map((filterKey) => {
+                  const labels = {
+                    all: 'Todos',
+                    scored: 'Calificados',
+                    pending: 'Pendientes',
+                    absent: 'No asistieron',
+                  };
+                  return (
+                    <button
+                      key={filterKey}
+                      onClick={() => setSummaryFilter(filterKey)}
+                      className={`px-3 py-1.5 rounded-xl font-bold transition text-xs ${
+                        summaryFilter === filterKey
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
+                      }`}
+                    >
+                      {labels[filterKey]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="relative w-full sm:w-60">
+                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+                <input
+                  type="text"
+                  placeholder="Buscar participante..."
+                  value={summarySearch}
+                  onChange={(e) => setSummarySearch(e.target.value)}
+                  className="w-full pl-8 pr-3 py-1.5 bg-slate-950 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-hidden focus:border-amber-400"
+                />
+              </div>
+            </div>
+
+            {/* Summary Table */}
+            <div className="flex-1 overflow-y-auto border border-slate-800 rounded-2xl mb-4 bg-slate-950/50">
+              <table className="w-full text-left text-xs border-collapse">
+                <thead className="bg-slate-950 sticky top-0 z-10 border-b border-slate-800 text-[11px] text-slate-400 font-semibold">
+                  <tr>
+                    <th className="py-2.5 px-3">Turno</th>
+                    <th className="py-2.5 px-3">Artista o Grupo / Escuela</th>
+                    <th className="py-2.5 px-3 text-center">Promedio Base</th>
+                    <th className="py-2.5 px-3 text-center">Deducción</th>
+                    <th className="py-2.5 px-3 text-right">Nota Neta</th>
+                    <th className="py-2.5 px-3 text-center">Estado</th>
+                    <th className="py-2.5 px-3 text-right">Acción Rápida</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/60">
+                  {summaryDancerRows.map((row) => (
+                    <tr
+                      key={row.dancer.id}
+                      className="hover:bg-slate-900/60 transition"
+                    >
+                      <td className="py-3 px-3 font-mono font-bold text-slate-400">
+                        #{row.turnIndex}
+                      </td>
+                      <td className="py-3 px-3">
+                        <div className="font-bold text-white text-xs">
+                          {row.dancer.name}
+                        </div>
+                        <div className="text-[11px] text-amber-400 font-medium">
+                          {row.dancer.studioOrCountry || 'Independiente'}
+                        </div>
+                      </td>
+
+                      <td className="py-3 px-3 text-center font-mono text-slate-300">
+                        {row.isAbsent
+                          ? '0.00'
+                          : row.score
+                          ? formatScore(row.score.totalCriteria)
+                          : '-'}
+                      </td>
+
+                      <td className="py-3 px-3 text-center font-mono">
+                        {row.isAbsent ? (
+                          <span className="text-slate-600">-</span>
+                        ) : row.score && row.score.penalty > 0 ? (
+                          <span className="text-amber-400 font-bold">
+                            -{formatScore(row.score.penalty)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">-</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 text-right font-mono font-black text-sm">
+                        {row.isAbsent ? (
+                          <span className="text-rose-400">0.00</span>
+                        ) : row.score ? (
+                          <span className="text-white">
+                            {formatScore(row.score.finalScore)}
+                          </span>
+                        ) : (
+                          <span className="text-slate-600">-</span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 text-center">
+                        {row.isAbsent ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-[10px] font-bold">
+                            <UserX className="w-3 h-3" />
+                            No se presentó
+                          </span>
+                        ) : row.score ? (
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 text-[10px] font-bold">
+                            <Check className="w-3 h-3" />
+                            Calificado
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-[10px] font-medium">
+                            Pendiente
+                          </span>
+                        )}
+                      </td>
+
+                      <td className="py-3 px-3 text-right">
+                        <div className="flex items-center justify-end gap-1.5">
+                          {!row.isAbsent && !row.score && (
+                            <button
+                              type="button"
+                              onClick={() => handleMarkDidNotShowWithSafety(row.dancer.id)}
+                              className="px-2 py-1 rounded-lg bg-rose-950/60 hover:bg-rose-900 text-rose-300 text-[11px] font-semibold border border-rose-800/60 transition"
+                              title="Marcar como no se presentó"
+                            >
+                              No asistió
+                            </button>
+                          )}
+
+                          <button
+                            type="button"
+                            onClick={() => {
+                              requestChangeDancer(row.turnIndex - 1);
+                              setShowSummaryModal(false);
+                            }}
+                            className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] transition flex items-center gap-1 shadow-sm"
+                          >
+                            <Edit3 className="w-3 h-3" />
+                            <span>{row.score ? 'Editar' : 'Evaluar'}</span>
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            {/* Modal Bottom Actions */}
+            <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+              <p className="text-slate-400 text-[11px] text-center sm:text-left">
+                Puedes editar cualquier nota antes de que el administrador cierre definitivamente la deliberación.
+              </p>
+
+              <div className="flex items-center gap-2 w-full sm:w-auto">
+                <button
+                  type="button"
+                  onClick={() => setShowSummaryModal(false)}
+                  className="flex-1 sm:flex-none px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold transition"
+                >
+                  Volver a Calificar
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSummaryModal(false);
+                    onGoToPodium();
+                  }}
+                  className="flex-1 sm:flex-none px-5 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black shadow-md transition flex items-center justify-center gap-1.5"
+                >
+                  <CheckCheck className="w-4 h-4" />
+                  <span>Ir al Podio y Votar</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL DE DOBLE SEGURO ANTI-ERRORES DE JURADO (CONSENSUS CONFLICT MODAL) */}
+      {doubleSafetyAlert && doubleSafetyAlert.isOpen && (
+        <div className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/85 backdrop-blur-md animate-in fade-in">
+          <div className="w-full max-w-lg bg-slate-900 border-2 border-amber-500/60 rounded-3xl p-6 shadow-2xl text-slate-100 max-h-[92vh] flex flex-col ring-2 ring-amber-400/20">
+            {/* Modal Header */}
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className={`w-11 h-11 rounded-2xl flex items-center justify-center shrink-0 shadow-md ${
+                  doubleSafetyAlert.type === 'absent_conflict_on_score'
+                    ? 'bg-amber-500/20 border border-amber-500/40 text-amber-400'
+                    : doubleSafetyAlert.type === 'different_dancer_on_change'
+                    ? 'bg-amber-500/20 border border-amber-500/40 text-amber-400'
+                    : 'bg-rose-500/20 border border-rose-500/40 text-rose-400'
+                }`}>
+                  <ShieldAlert className="w-6 h-6" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block">
+                    Doble Validación de Participante
+                  </span>
+                  <h3 className="text-base sm:text-lg font-black text-white leading-tight">
+                    {doubleSafetyAlert.type === 'different_dancer_on_change'
+                      ? '¿Estás evaluando al artista correcto en tarima?'
+                      : doubleSafetyAlert.type === 'absent_conflict_on_score'
+                      ? '¿Este artista realmente se presentó a bailar?'
+                      : '¡Cuidado! Otros jueces ya calificaron a este artista'}
+                  </h3>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setDoubleSafetyAlert(null)}
+                className="p-1 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            {/* Target Dancer Info Box */}
+            <div className="p-3.5 my-3 rounded-2xl bg-slate-950 border border-slate-800 text-center">
+              <span className="text-[10px] text-slate-500 uppercase tracking-wider block">
+                Participante seleccionado en tu pantalla:
+              </span>
+              <span className="text-base font-black text-white block mt-0.5">
+                {doubleSafetyAlert.targetDancer.name}
+              </span>
+              <span className="text-xs text-amber-400 font-semibold">
+                {doubleSafetyAlert.targetDancer.studioOrCountry || 'Artista Independiente'}
+              </span>
+              <span className="text-[11px] text-slate-400 font-mono block mt-0.5">
+                Turno #{doubleSafetyAlert.targetDancerIndex + 1} de {dancers.length}
+              </span>
+            </div>
+
+            {/* Conflict Details */}
+            <div className="space-y-3 mb-5 overflow-y-auto">
+              {doubleSafetyAlert.type === 'different_dancer_on_change' ? (
+                <>
+                  <div className="p-3.5 rounded-2xl bg-amber-950/20 border border-amber-500/40 text-xs text-amber-200 space-y-2">
+                    <span className="font-bold text-white block flex items-center gap-1.5">
+                      <AlertTriangle className="w-4 h-4 text-amber-400" />
+                      <span>Los demás jueces están evaluando a otro artista:</span>
+                    </span>
+
+                    {doubleSafetyAlert.consensusDancer && (
+                      <div className="p-2.5 rounded-xl bg-slate-900 border border-amber-500/30 flex items-center justify-between gap-2">
+                        <div>
+                          <span className="text-[10px] text-slate-400 block">Artista que evalúan los demás:</span>
+                          <span className="font-black text-white text-sm block">
+                            {doubleSafetyAlert.consensusDancer.name}
+                          </span>
+                          <span className="text-xs text-amber-400">
+                            {doubleSafetyAlert.consensusDancer.studioOrCountry || 'Independiente'}
+                          </span>
+                        </div>
+                        <span className="px-2.5 py-1 rounded-lg bg-amber-400 text-slate-950 font-mono font-bold text-xs">
+                          Turno #{(doubleSafetyAlert.consensusDancerIndex ?? 0) + 1}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="text-[11px] text-amber-300/90 pt-1">
+                      Jueces en tarima:{' '}
+                      <span className="font-semibold text-white">
+                        {doubleSafetyAlert.conflictingJudges.map((j) => j.judgeName).join(', ')}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+                    <p className="font-semibold text-white">
+                      💡 ¿Hubo inasistencia o salto de turno en tarima?
+                    </p>
+                    <p className="text-slate-400 leading-relaxed">
+                      Si el participante <strong className="text-white">{doubleSafetyAlert.targetDancer.name}</strong> no salió a bailar,
+                      debes marcarlo como <strong className="text-rose-400">"NO SE PRESENTÓ" (0.00 pts)</strong> para avanzar directamente al artista que está en escena.
+                    </p>
+                  </div>
+                </>
+              ) : (
+                <div className="p-3.5 rounded-2xl bg-amber-950/20 border border-amber-500/30 text-xs text-amber-200">
+                  <span className="font-bold text-white block mb-1.5 flex items-center gap-1.5">
+                    <AlertTriangle className="w-4 h-4 text-amber-400" />
+                    <span>Detección con los demás jueces:</span>
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {doubleSafetyAlert.conflictingJudges.map((j, i) => (
+                      <span
+                        key={i}
+                        className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-xl font-bold text-xs border ${
+                          j.didNotShow
+                            ? 'bg-rose-950 text-rose-300 border-rose-800'
+                            : 'bg-emerald-950 text-emerald-300 border-emerald-800'
+                        }`}
+                      >
+                        <span>{j.judgeName}:</span>
+                        <span>{j.didNotShow ? 'No se presentó (0 pts)' : `${formatScore(j.score ?? 0)} pts`}</span>
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {doubleSafetyAlert.type === 'absent_conflict_on_score' && (
+                <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+                  <p className="font-semibold text-white">
+                    💡 ¿Qué suele suceder en competencias de salsa en vivo?
+                  </p>
+                  <p className="text-slate-400 leading-relaxed">
+                    A veces un artista no se presenta y la pista llama directamente al siguiente grupo.
+                    Si estás calificando a la persona que ves en escenario, lo más probable es que sea el <strong className="text-amber-300">{nextDancer?.name || 'siguiente artista en lista'}</strong> y debas presionar <strong className="text-rose-400">"NO SE PRESENTA"</strong> para este turno.
+                  </p>
+                </div>
+              )}
+
+              {doubleSafetyAlert.type === 'score_conflict_on_absent' && (
+                <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-1.5">
+                  <p className="font-semibold text-white">
+                    ⛔ Riesgo de Descalificación Accidental
+                  </p>
+                  <p className="text-slate-400 leading-relaxed">
+                    Los demás jueces ya otorgaron notas a este participante porque sí realizó su presentación. Si presionas "No se presentó", se le aplicará un 0.00 automático que alterará el podio.
+                  </p>
+                </div>
+              )}
+            </div>
+
+            {/* Actions according to conflict type */}
+            {doubleSafetyAlert.type === 'different_dancer_on_change' ? (
+              <div className="space-y-2">
+                {doubleSafetyAlert.consensusDancer && (
+                  <button
+                    type="button"
+                    onClick={handleGoToConsensusDancer}
+                    className="w-full py-3.5 px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-lg transition flex items-center justify-center gap-2 active:scale-95"
+                  >
+                    <Check className="w-4 h-4 stroke-[3]" />
+                    <span>Ir a: {doubleSafetyAlert.consensusDancer.name} (Artista de los demás jueces)</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleMarkTargetAbsentAndGoToConsensus}
+                  className="w-full py-2.5 px-3 rounded-xl bg-rose-950/80 hover:bg-rose-900 text-rose-300 border border-rose-800 font-bold text-xs transition flex items-center justify-center gap-1.5"
+                >
+                  <UserX className="w-3.5 h-3.5" />
+                  <span>Marcar "{doubleSafetyAlert.targetDancer.name}" como NO SE PRESENTÓ (0 pts)</span>
+                </button>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="button"
+                    onClick={() => setDoubleSafetyAlert(null)}
+                    className="flex-1 py-2 px-3 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 text-xs font-semibold transition"
+                  >
+                    Cancelar
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleConfirmTargetDancer}
+                    className="flex-1 py-2 px-3 rounded-xl bg-slate-800/60 hover:bg-slate-800 text-slate-400 hover:text-white font-medium text-xs transition truncate"
+                    title="Forzar calificación para este participante"
+                  >
+                    <span>Confirmar {doubleSafetyAlert.targetDancer.name}</span>
+                  </button>
+                </div>
+              </div>
+            ) : doubleSafetyAlert.type === 'absent_conflict_on_score' ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={handleCorrectToAbsentAndAdvance}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs sm:text-sm shadow-lg transition flex items-center justify-center gap-2 active:scale-95"
+                >
+                  <Check className="w-4 h-4 stroke-[3]" />
+                  <span>Corregir: Marcar "NO SE PRESENTÓ" (0 pts) y Pasar al Siguiente</span>
+                </button>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDoubleSafetyAlert(null);
+                      setShowDancerPicker(true);
+                    }}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition flex items-center justify-center gap-1.5"
+                  >
+                    <Search className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Buscar Artista en Escenario</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleForceValidScoreSubmission}
+                    className="flex-1 py-2.5 px-3 rounded-xl bg-slate-800/60 hover:bg-slate-800 text-slate-400 hover:text-white font-medium text-xs transition"
+                    title="Forzar calificación si estás seguro de que el bailarín sí se presentó"
+                  >
+                    <span>Forzar Calificación Válida</span>
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDoubleSafetyAlert(null)}
+                  className="flex-1 py-3 px-4 rounded-2xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs shadow-md transition flex items-center justify-center gap-1.5 active:scale-95"
+                >
+                  <Check className="w-4 h-4 stroke-[3]" />
+                  <span>Cancelar (Evitar Error)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={handleForceAbsentSubmission}
+                  className="py-3 px-4 rounded-2xl bg-rose-950 hover:bg-rose-900 text-rose-300 border border-rose-800 font-bold text-xs transition"
+                >
+                  <span>Reconfirmar Inasistencia (0 pts)</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Success feedback toast */}
+      {showSuccessToast && (
+        <div className="fixed top-16 right-4 z-50 bg-emerald-500 text-slate-950 font-bold px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 animate-bounce text-xs">
+          <CheckCircle className="w-4 h-4" />
+          <span>¡Calificación enviada y confirmada con éxito!</span>
+        </div>
+      )}
+
+      {/* Absent Notification Toast */}
+      {absentNotification && (
+        <div className="fixed top-16 right-4 z-50 bg-rose-500 text-white font-bold px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 text-xs animate-in slide-in-from-top">
+          <UserX className="w-4 h-4" />
+          <span>{absentNotification}</span>
+        </div>
+      )}
+    </div>
+  );
+};

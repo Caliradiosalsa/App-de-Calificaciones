@@ -117,7 +117,7 @@ export const Header: React.FC<HeaderProps> = ({
   );
 
   return (
-    <header className="sticky top-0 z-40 w-full bg-slate-950/95 backdrop-blur-md border-b border-slate-800/80 px-3 sm:px-6 py-2">
+    <header className="sticky top-0 z-40 w-full max-w-full overflow-hidden bg-slate-950/95 backdrop-blur-md border-b border-slate-800/80 px-3 sm:px-6 py-2">
       <div className="max-w-7xl mx-auto flex flex-col gap-2">
         {/* Top Bar: Brand, Notification Bell, User & Logout */}
         <div className="flex items-center justify-between gap-3">

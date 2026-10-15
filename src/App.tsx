@@ -39,6 +39,24 @@ export default function App() {
   // Importer modal
   const [isImporterOpen, setIsImporterOpen] = useState(false);
 
+  // Live ticker to evaluate 30-second expiry of debate request alerts
+  const [currentTime, setCurrentTime] = useState<number>(Date.now());
+
+  useEffect(() => {
+    const timer = setInterval(() => {
+      setCurrentTime(Date.now());
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Filter active debate requests: unapproved and under 30 seconds old
+  const activeDebateVotes = dbState.podiumVotes.filter((v) => {
+    if (v.approved) return false;
+    if (!v.timestamp) return true;
+    const voteAgeMs = currentTime - new Date(v.timestamp).getTime();
+    return voteAgeMs < 30000;
+  });
+
   // Subscribe to live state updates from ApiService
   useEffect(() => {
     const unsubscribe = api.subscribe((newState) => {
@@ -149,6 +167,69 @@ export default function App() {
         onLogout={handleLogout}
         selectedRoundName={selectedRoundName}
       />
+
+      {/* Global Debate Alert Banner for SuperAdmin, Admin, and Judges when debate requested */}
+      {currentUser && activeDebateVotes.length > 0 && (
+        <div className="bg-gradient-to-r from-rose-950 via-slate-900 to-rose-950 border-b border-rose-500/60 px-3 sm:px-6 py-2.5 shadow-lg z-30 animate-in fade-in">
+          <div className="max-w-7xl mx-auto flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2.5">
+            <div className="flex items-start sm:items-center gap-2.5 text-xs">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0 mt-1 sm:mt-0 animate-ping" />
+              <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2 text-white">
+                <span className="font-black text-rose-400 uppercase tracking-wide text-[10px] sm:text-xs shrink-0">
+                  🚨 Solicitud de Debate de Podio:
+                </span>
+                {activeDebateVotes.map((v) => {
+                  const remainingSecs = v.timestamp
+                    ? Math.max(0, Math.ceil((30000 - (currentTime - new Date(v.timestamp).getTime())) / 1000))
+                    : 30;
+                  return (
+                    <span key={v.id} className="font-semibold text-xs text-slate-100 flex flex-wrap items-center gap-1.5">
+                      <span>
+                        El Juez <strong className="text-amber-300 font-extrabold">{v.judgeName}</strong> quiere debatir acerca del podio final de calificación, puestos 1, 2 y 3.
+                      </span>
+                      {v.notes && <em className="text-slate-300 ml-1">"{v.notes}"</em>}
+                      <span className="px-2 py-0.5 rounded-full bg-rose-900/80 border border-rose-700 text-rose-200 text-[10px] font-mono font-bold shrink-0">
+                        ⏱️ {remainingSecs}s
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 w-full sm:w-auto shrink-0 justify-end self-end sm:self-auto">
+              <button
+                onClick={() => {
+                  const activeDisagreedVote = activeDebateVotes[0];
+                  if (activeDisagreedVote) {
+                    const [catId, modId] = activeDisagreedVote.roundKey.split('_');
+                    if (catId && modId) {
+                      setSelectedCategoryId(catId);
+                      setSelectedModalityId(modId);
+                    }
+                  }
+                  setActiveTab('podium');
+                }}
+                className="px-3 py-1.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition flex items-center justify-center gap-1 shadow-md active:scale-95"
+              >
+                <span>Ver Mesa de Debate</span>
+              </button>
+
+              {(currentUser.role === 'admin' || currentUser.role === 'superadmin') && (
+                <button
+                  onClick={async () => {
+                    await api.clearDebateAlerts();
+                  }}
+                  className="px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold transition flex items-center justify-center gap-1 shadow-md active:scale-95"
+                  title="Remover alerta de debate para todos los jueces"
+                >
+                  <span>✕ Remover Alerta para Todos</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Main View Router */}
       <main className="flex-1">

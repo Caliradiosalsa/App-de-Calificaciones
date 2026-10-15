@@ -178,7 +178,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-6 pb-24">
+    <div className="max-w-5xl w-full mx-auto px-3 sm:px-4 py-6 pb-24 max-w-full overflow-x-hidden">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>

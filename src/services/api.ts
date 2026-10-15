@@ -407,6 +407,16 @@ class ApiService {
     });
   }
 
+  public async clearDebateAlerts(): Promise<void> {
+    const updatedVotes = this.state.podiumVotes.map((v) =>
+      !v.approved ? { ...v, approved: true } : v
+    );
+    await this.syncWithServer({
+      ...this.state,
+      podiumVotes: updatedVotes,
+    });
+  }
+
   public async sendDebateMessage(msg: Omit<DebateMessage, 'id' | 'timestamp'>): Promise<void> {
     const newMsg: DebateMessage = {
       ...msg,

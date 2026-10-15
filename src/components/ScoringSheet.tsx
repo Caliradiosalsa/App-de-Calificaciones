@@ -176,7 +176,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   // Estado del Modal de Alerta Doble Seguro
   const [doubleSafetyAlert, setDoubleSafetyAlert] = useState<{
     isOpen: boolean;
-    type: 'absent_conflict_on_score' | 'score_conflict_on_absent' | 'different_dancer_on_change';
+    type: 'absent_conflict_on_score' | 'score_conflict_on_absent' | 'different_dancer_on_change' | 'confirm_absent_submission';
     targetDancer: Dancer;
     targetDancerIndex: number;
     consensusDancer?: Dancer;
@@ -377,7 +377,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     setTimeout(() => setAbsentNotification(null), 3500);
   };
 
-  // Safe handler for marking absent that checks for conflicts with other judges
+  // Safe handler for marking absent that checks for conflicts with other judges & compares active presence
   const handleMarkDidNotShowWithSafety = async (dancerId: string) => {
     const targetDancer = dancers.find((d) => d.id === dancerId);
     if (!targetDancer) return;
@@ -403,7 +403,31 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
       return;
     }
 
-    await executeMarkAbsent(dancerId);
+    // Other judges who marked absent
+    const otherAbsentScores = existingScores.filter(
+      (s) => s.dancerId === dancerId && s.judgeId !== currentUser.id && s.didNotShow
+    );
+
+    // Active other judges in this round
+    const activeOtherPresences = Object.values(judgeActiveDancers || {}).filter(
+      (p) =>
+        p.judgeId !== currentUser.id &&
+        p.categoryId === category.id &&
+        p.modalityId === modality.id &&
+        Date.now() - new Date(p.timestamp).getTime() < 30 * 60 * 1000
+    );
+
+    // ALWAYS open Double Safety Confirmation Modal before marking absent!
+    setDoubleSafetyAlert({
+      isOpen: true,
+      type: 'confirm_absent_submission',
+      targetDancer,
+      targetDancerIndex: targetIndex,
+      conflictingJudges: [
+        ...otherAbsentScores.map((s) => ({ judgeName: s.judgeName, didNotShow: true })),
+        ...activeOtherPresences.map((p) => ({ judgeName: p.judgeName, activeDancerName: p.dancerName })),
+      ],
+    });
   };
 
   // Safe submission handler checking if other judges marked absent
@@ -674,7 +698,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const nextDancer = selectedDancerIndex < dancers.length - 1 ? dancers[selectedDancerIndex + 1] : null;
 
   return (
-    <div className="max-w-4xl mx-auto px-4 py-4 pb-44">
+    <div className="max-w-4xl w-full mx-auto px-2 sm:px-4 py-4 pb-44 max-w-full overflow-x-hidden">
       {/* Top Navigation & Round Info Bar - Fully Responsive Stacked on Mobile, Single Row on Desktop */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 mb-4 text-xs bg-slate-900/60 border border-slate-800/80 rounded-2xl p-2.5 sm:p-3">
         {/* Row 1: Breadcrumb Navigation & Category Name */}
@@ -788,31 +812,33 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             </p>
           )}
 
-          <div className="mt-3 flex items-center justify-center flex-wrap gap-2 text-xs">
-            <span className="px-3 py-1 rounded-full bg-slate-800 text-slate-300 font-mono">
+          <div className="mt-3 flex flex-col items-center justify-center gap-2 text-xs w-full text-center">
+            <span className="px-3.5 py-1 rounded-full bg-slate-800 text-slate-300 font-mono inline-block">
               Turno {selectedDancerIndex + 1} de {dancers.length}
             </span>
 
             {existingScoreForDancer && (
-              <span
-                className={`px-3 py-1 rounded-full font-bold flex items-center gap-1.5 ${
-                  existingScoreForDancer.didNotShow
-                    ? 'bg-rose-950/70 text-rose-300 border border-rose-800'
-                    : 'bg-emerald-950/70 text-emerald-300 border border-emerald-800'
-                }`}
-              >
-                {existingScoreForDancer.didNotShow ? (
-                  <>
-                    <AlertTriangle className="w-3.5 h-3.5 text-rose-400" />
-                    <span>No se presentó (0.00 pts)</span>
-                  </>
-                ) : (
-                  <>
-                    <CheckCircle className="w-3.5 h-3.5 text-emerald-400" />
-                    <span>Ya calificado ({formatScore(existingScoreForDancer.finalScore)} pts)</span>
-                  </>
-                )}
-              </span>
+              <div className="flex items-center justify-center w-full mt-1">
+                <span
+                  className={`px-4 py-1.5 rounded-full font-bold flex items-center justify-center gap-2 text-xs shadow-md mx-auto ${
+                    existingScoreForDancer.didNotShow
+                      ? 'bg-rose-950/90 text-rose-300 border-2 border-rose-700/80 shadow-rose-950/50'
+                      : 'bg-emerald-950/90 text-emerald-300 border-2 border-emerald-700/80'
+                  }`}
+                >
+                  {existingScoreForDancer.didNotShow ? (
+                    <>
+                      <UserX className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>No se presentó (0.00 pts)</span>
+                    </>
+                  ) : (
+                    <>
+                      <CheckCircle className="w-4 h-4 text-emerald-400 shrink-0" />
+                      <span>Ya calificado ({formatScore(existingScoreForDancer.finalScore)} pts)</span>
+                    </>
+                  )}
+                </span>
+              </div>
             )}
           </div>
         </div>
@@ -979,94 +1005,30 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 })}
               </div>
 
-              {/* Expanded Touch Stepper Buttons: -2, -1, -0.5, -0.25, -0.1 and +0.1, +0.25, +0.5, +1, +2 */}
-              <div className="flex items-center justify-between gap-1 pt-2 border-t border-slate-800/60 overflow-x-auto scrollbar-none">
-                <div className="flex items-center gap-1 shrink-0">
-                  <span className="text-[10px] text-slate-500 mr-0.5">Restar:</span>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, -2.0)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[30px]"
-                    title="Restar 2 puntos"
-                  >
-                    -2
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, -1.0)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[30px]"
-                    title="Restar 1 punto"
-                  >
-                    -1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, -0.5)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[32px]"
-                    title="Restar 0.5 puntos"
-                  >
-                    -0.5
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, -0.25)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[36px]"
-                    title="Restar 0.25 puntos"
-                  >
-                    -0.25
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, -0.1)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 text-[11px] font-mono font-semibold transition active:scale-95 min-w-[32px]"
-                    title="Restar 0.1 puntos"
-                  >
-                    -0.1
-                  </button>
-                </div>
-
-                <div className="flex items-center gap-1 shrink-0">
-                  <span className="text-[10px] text-amber-500/80 mr-0.5">Sumar:</span>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, 0.1)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[32px]"
-                    title="Sumar 0.1 puntos"
-                  >
-                    +0.1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, 0.25)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[36px]"
-                    title="Sumar 0.25 puntos"
-                  >
-                    +0.25
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, 0.5)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[32px]"
-                    title="Sumar 0.5 puntos"
-                  >
-                    +0.5
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, 1.0)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[30px]"
-                    title="Sumar 1 punto"
-                  >
-                    +1
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => adjustScore(criterion.id, 2.0)}
-                    className="h-7 px-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[11px] font-mono font-bold transition active:scale-95 min-w-[30px]"
-                    title="Sumar 2 puntos"
-                  >
-                    +2
-                  </button>
+              {/* Touch Stepper Addition-Only Options (+0.05, +0.10, +0.20, +0.25, +0.50, +0.75, +1.00, +1.50, +2.00) */}
+              <div className="pt-2 border-t border-slate-800/60">
+                <div className="grid grid-cols-5 sm:grid-cols-9 gap-1 py-1 w-full">
+                  {[
+                    { label: '+0.05', val: 0.05 },
+                    { label: '+0.10', val: 0.1 },
+                    { label: '+0.20', val: 0.2 },
+                    { label: '+0.25', val: 0.25 },
+                    { label: '+0.50', val: 0.5 },
+                    { label: '+0.75', val: 0.75 },
+                    { label: '+1.00', val: 1.0 },
+                    { label: '+1.50', val: 1.5 },
+                    { label: '+2.00', val: 2.0 },
+                  ].map((step) => (
+                    <button
+                      key={step.label}
+                      type="button"
+                      onClick={() => adjustScore(criterion.id, step.val)}
+                      className="w-full h-7 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[10px] sm:text-[11px] font-mono font-bold transition active:scale-95 border border-slate-700/80 flex items-center justify-center"
+                      title={`Sumar ${step.val} puntos`}
+                    >
+                      {step.label}
+                    </button>
+                  ))}
                 </div>
               </div>
 
@@ -1141,68 +1103,6 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             {parsedPenalty.error}
           </p>
         )}
-
-        {/* Granular Incremental Adjustment Buttons (+0.1, -0.1, +0.5, -0.5, +1, -1) */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-500/20 mb-2">
-          <span className="text-[11px] text-amber-300 font-bold mr-1">
-            Ajuste Deducción:
-          </span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => adjustPenalty(-1.0)}
-              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-rose-300 border border-rose-800/60 text-xs font-mono font-bold transition active:scale-95"
-              title="Reducir deducción en 1.0 punto"
-            >
-              -1
-            </button>
-            <button
-              type="button"
-              onClick={() => adjustPenalty(-0.5)}
-              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-rose-300 border border-rose-800/60 text-xs font-mono font-bold transition active:scale-95"
-              title="Reducir deducción en 0.5 puntos"
-            >
-              -0.5
-            </button>
-            <button
-              type="button"
-              onClick={() => adjustPenalty(-0.1)}
-              className="h-7 px-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-rose-300 border border-rose-800/60 text-xs font-mono font-bold transition active:scale-95"
-              title="Reducir deducción en 0.1 puntos"
-            >
-              -0.1
-            </button>
-          </div>
-
-          <span className="text-slate-600 font-bold mx-0.5">|</span>
-
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              onClick={() => adjustPenalty(0.1)}
-              className="h-7 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-600/60 text-xs font-mono font-bold transition active:scale-95"
-              title="Aumentar deducción en 0.1 puntos"
-            >
-              +0.1
-            </button>
-            <button
-              type="button"
-              onClick={() => adjustPenalty(0.5)}
-              className="h-7 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-600/60 text-xs font-mono font-bold transition active:scale-95"
-              title="Aumentar deducción en 0.5 puntos"
-            >
-              +0.5
-            </button>
-            <button
-              type="button"
-              onClick={() => adjustPenalty(1.0)}
-              className="h-7 px-2 rounded-lg bg-amber-950/60 hover:bg-amber-900/60 text-amber-300 border border-amber-600/60 text-xs font-mono font-bold transition active:scale-95"
-              title="Aumentar deducción en 1.0 punto"
-            >
-              +1
-            </button>
-          </div>
-        </div>
 
         {/* Quick Penalty Presets */}
         <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-500/20">
@@ -1684,15 +1584,17 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               </div>
 
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={exportJudgeSummaryToExcel}
-                  className="px-3 py-1.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 border border-emerald-800 text-xs font-bold flex items-center gap-1.5 transition"
-                  title="Descargar este resumen a Excel"
-                >
-                  <FileSpreadsheet className="w-4 h-4" />
-                  <span className="hidden sm:inline">Exportar Excel</span>
-                </button>
+                {(currentUser.role === 'admin' || currentUser.role === 'superadmin') && (
+                  <button
+                    type="button"
+                    onClick={exportJudgeSummaryToExcel}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-950/60 hover:bg-emerald-900 text-emerald-300 border border-emerald-800 text-xs font-bold flex items-center gap-1.5 transition"
+                    title="Descargar este resumen a Excel"
+                  >
+                    <FileSpreadsheet className="w-4 h-4" />
+                    <span className="hidden sm:inline">Exportar Excel</span>
+                  </button>
+                )}
 
                 <button
                   onClick={() => setShowSummaryModal(false)}
@@ -1739,9 +1641,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               </div>
             </div>
 
-            {/* Filters Bar */}
-            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 mb-3">
-              <div className="flex items-center gap-1 text-xs">
+            {/* Filters Bar - 2x2 Responsive Grid to Prevent Overflow & Ugly Scrollbars */}
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2.5 mb-3">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5 w-full sm:w-auto text-xs">
                 {(['all', 'scored', 'pending', 'absent'] as const).map((filterKey) => {
                   const labels = {
                     all: 'Todos',
@@ -1752,10 +1654,11 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   return (
                     <button
                       key={filterKey}
+                      type="button"
                       onClick={() => setSummaryFilter(filterKey)}
-                      className={`px-3 py-1.5 rounded-xl font-bold transition text-xs ${
+                      className={`w-full px-2.5 py-1.5 rounded-xl font-bold transition text-xs flex items-center justify-center shrink-0 ${
                         summaryFilter === filterKey
-                          ? 'bg-amber-400 text-slate-950'
+                          ? 'bg-amber-400 text-slate-950 shadow-sm'
                           : 'bg-slate-950 text-slate-400 hover:text-white border border-slate-800'
                       }`}
                     >
@@ -1777,9 +1680,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               </div>
             </div>
 
-            {/* Summary Table */}
-            <div className="flex-1 overflow-y-auto border border-slate-800 rounded-2xl mb-4 bg-slate-950/50">
-              <table className="w-full text-left text-xs border-collapse">
+            {/* Summary Table Container - Clean Overflow */}
+            <div className="flex-1 overflow-x-auto overflow-y-auto border border-slate-800 rounded-2xl mb-4 bg-slate-950/50 max-w-full scrollbar-none">
+              <table className="w-full text-left text-xs border-collapse min-w-[480px]">
                 <thead className="bg-slate-950 sticky top-0 z-10 border-b border-slate-800 text-[11px] text-slate-400 font-semibold">
                   <tr>
                     <th className="py-2.5 px-3">Turno</th>
@@ -1944,7 +1847,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                     Doble Validación de Participante
                   </span>
                   <h3 className="text-base sm:text-lg font-black text-white leading-tight">
-                    {doubleSafetyAlert.type === 'different_dancer_on_change'
+                    {doubleSafetyAlert.type === 'confirm_absent_submission'
+                      ? `¿Estás seguro/a que ${doubleSafetyAlert.targetDancer.name} no se presenta?`
+                      : doubleSafetyAlert.type === 'different_dancer_on_change'
                       ? '¿Estás evaluando al artista correcto en tarima?'
                       : doubleSafetyAlert.type === 'absent_conflict_on_score'
                       ? '¿Este artista realmente se presentó a bailar?'
@@ -1965,9 +1870,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             {/* Target Dancer Info Box */}
             <div className="p-3.5 my-3 rounded-2xl bg-slate-950 border border-slate-800 text-center">
               <span className="text-[10px] text-slate-500 uppercase tracking-wider block">
-                Participante seleccionado en tu pantalla:
+                Participante a marcar como NO SE PRESENTÓ:
               </span>
-              <span className="text-base font-black text-white block mt-0.5">
+              <span className="text-base sm:text-lg font-black text-rose-400 block mt-0.5">
                 {doubleSafetyAlert.targetDancer.name}
               </span>
               <span className="text-xs text-amber-400 font-semibold">
@@ -1978,9 +1883,52 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               </span>
             </div>
 
-            {/* Conflict Details */}
+            {/* Conflict & Synchronization Details */}
             <div className="space-y-3 mb-5 overflow-y-auto">
-              {doubleSafetyAlert.type === 'different_dancer_on_change' ? (
+              {doubleSafetyAlert.type === 'confirm_absent_submission' ? (
+                <>
+                  <div className="p-3.5 rounded-2xl bg-rose-950/30 border border-rose-800/60 text-xs text-rose-200 space-y-2">
+                    <p className="font-bold text-white text-sm text-center">
+                      ¿ESTÁS SEGURO QUE LA ARTISTA O GRUPO <span className="text-amber-300 font-black">"{doubleSafetyAlert.targetDancer.name}"</span> ES LA QUE NO SE PRESENTA EN TARIMA?
+                    </p>
+                    <p className="text-[11px] text-rose-300/90 text-center">
+                      Al confirmar, se le asignará un puntaje automático de <strong>0.00 pts</strong> para este turno.
+                    </p>
+                  </div>
+
+                  {/* Active Judges Sync Comparison */}
+                  <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 text-xs text-slate-300 space-y-2">
+                    <span className="font-bold text-white block flex items-center gap-1.5">
+                      <Users className="w-4 h-4 text-amber-400" />
+                      <span>Comparativo y Sincronización en Tiempo Real con los Demás Jueces:</span>
+                    </span>
+
+                    {doubleSafetyAlert.conflictingJudges.length === 0 ? (
+                      <p className="text-slate-400 text-[11px] italic">
+                        No hay otros registros cargados aún por parte de los demás jueces para este participante.
+                      </p>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {doubleSafetyAlert.conflictingJudges.map((j, idx) => (
+                          <div
+                            key={idx}
+                            className="p-2 rounded-xl bg-slate-900 border border-slate-800 flex items-center justify-between text-[11px]"
+                          >
+                            <span className="font-semibold text-slate-200">{j.judgeName}</span>
+                            <span className="font-mono text-amber-400 font-bold">
+                              {j.didNotShow
+                                ? 'Coincide: Marcó No se presentó'
+                                : j.activeDancerName
+                                ? `Está en: ${j.activeDancerName}`
+                                : 'Pendiente / En espera'}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </>
+              ) : doubleSafetyAlert.type === 'different_dancer_on_change' ? (
                 <>
                   <div className="p-3.5 rounded-2xl bg-amber-950/20 border border-amber-500/40 text-xs text-amber-200 space-y-2">
                     <span className="font-bold text-white block flex items-center gap-1.5">
@@ -2072,7 +2020,30 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             </div>
 
             {/* Actions according to conflict type */}
-            {doubleSafetyAlert.type === 'different_dancer_on_change' ? (
+            {doubleSafetyAlert.type === 'confirm_absent_submission' ? (
+              <div className="space-y-2">
+                <button
+                  type="button"
+                  onClick={async () => {
+                    const targetId = doubleSafetyAlert.targetDancer.id;
+                    setDoubleSafetyAlert(null);
+                    await executeMarkAbsent(targetId);
+                  }}
+                  className="w-full py-3.5 px-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs sm:text-sm shadow-lg transition flex items-center justify-center gap-2 active:scale-95"
+                >
+                  <UserX className="w-4 h-4" />
+                  <span>SÍ, CONFIRMAR INASISTENCIA (0.00 PTS)</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => setDoubleSafetyAlert(null)}
+                  className="w-full py-2.5 px-3 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 font-bold text-xs transition"
+                >
+                  Cancelar (Verificar Artista en Tarima)
+                </button>
+              </div>
+            ) : doubleSafetyAlert.type === 'different_dancer_on_change' ? (
               <div className="space-y-2">
                 {doubleSafetyAlert.consensusDancer && (
                   <button

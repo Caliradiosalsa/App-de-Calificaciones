@@ -37,7 +37,7 @@ export const NotificationToast: React.FC = () => {
   if (notifications.length === 0) return null;
 
   return (
-    <div className="fixed top-16 right-4 z-50 flex flex-col gap-2 max-w-sm w-full pointer-events-none">
+    <div className="fixed top-16 left-3 right-3 sm:left-auto sm:right-4 z-50 flex flex-col gap-2 max-w-sm w-auto pointer-events-none">
       {notifications.map((n) => {
         const isAdminAnnouncement = n.type === 'admin_announcement';
         const isVote = n.type === 'vote';

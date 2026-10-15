@@ -73,6 +73,13 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   const currentCategory = categories.find((c) => c.id === selectedCategoryId) || categories[0];
   const currentModality = currentCategory?.modalities.find((m) => m.id === selectedModalityId) || currentCategory?.modalities[0];
 
+  const isSalsaMode = useMemo(() => {
+    const catName = currentCategory?.name?.toLowerCase() || '';
+    const modName = currentModality?.name?.toLowerCase() || '';
+    const isSalsaKeyword = catName.includes('salsa') || modName.includes('salsa');
+    const showDorsalPref = typeof window !== 'undefined' ? localStorage.getItem('danza_show_dorsal') === 'true' : false;
+    return isSalsaKeyword || !showDorsalPref;
+  }, [currentCategory, currentModality]);
   // Dancers in this round
   const roundDancers = useMemo(() => {
     if (!currentCategory || !currentModality) return [];
@@ -321,7 +328,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-6 pb-24">
+    <div className="max-w-5xl w-full mx-auto px-3 sm:px-4 py-6 pb-24 max-w-full overflow-x-hidden">
       {/* Header and Round Selector */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
         <div>
@@ -369,43 +376,46 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             </select>
           )}
 
-          <button
-            onClick={exportPodiumToExcel}
-            className="p-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white transition"
-            title="Exportar acta a Excel"
-          >
-            <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-          </button>
+          {isAdminOrSuper && (
+            <button
+              onClick={exportPodiumToExcel}
+              className="px-3 py-2 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 text-xs font-bold transition flex items-center gap-1.5 shrink-0 shadow-sm"
+              title="EXPORTAR RESULTADOS A EXCEL"
+            >
+              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+              <span>EXPORTAR RESULTADOS A EXCEL</span>
+            </button>
+          )}
         </div>
       </div>
 
       {/* Tabs: Podium View vs Live Debate */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-800 pb-3 mb-6">
-        <div className="flex items-center gap-1.5 sm:gap-2 overflow-x-auto scrollbar-none w-full sm:w-auto">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
           <button
             onClick={() => setActiveTab('podium')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0 ${
+            className={`flex-1 sm:flex-none px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center sm:justify-start gap-1.5 shrink-0 ${
               activeTab === 'podium'
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
-                : 'bg-slate-900 text-slate-400 hover:text-white'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
             }`}
           >
             <Crown className="w-4 h-4 shrink-0" />
-            <span>Podio & Reconocimientos ({rankedResults.length})</span>
+            <span className="truncate">Podio & Reconocimientos ({rankedResults.length})</span>
           </button>
 
           <button
             onClick={() => setActiveTab('debate')}
-            className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 relative shrink-0 ${
+            className={`flex-1 sm:flex-none px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center sm:justify-start gap-1.5 relative shrink-0 ${
               activeTab === 'debate'
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
-                : 'bg-slate-900 text-slate-400 hover:text-white'
+                : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
             }`}
           >
             <MessageSquare className="w-4 h-4 shrink-0" />
-            <span>Mesa de Debate</span>
+            <span className="truncate">Mesa de Debate</span>
             {roundMessages.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-amber-500/30 text-amber-300 text-[10px] font-bold">
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500/30 text-amber-300 text-[10px] font-bold shrink-0">
                 {roundMessages.length}
               </span>
             )}
@@ -414,7 +424,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
           {isAdminOrSuper && (
             <button
               onClick={() => setActiveTab('penalties')}
-              className={`px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 shrink-0 ${
+              className={`w-full sm:w-auto px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center sm:justify-start gap-1.5 shrink-0 ${
                 activeTab === 'penalties'
                   ? 'bg-rose-500 text-white shadow-sm ring-1 ring-rose-400'
                   : 'bg-slate-900 text-rose-300 hover:text-white border border-rose-900/40'
@@ -423,7 +433,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
               <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400" />
               <span>Historial de Penalizaciones</span>
               {penaltiesHistory.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-950 text-rose-200 text-[10px] font-mono border border-rose-800">
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-950 text-rose-200 text-[10px] font-mono border border-rose-800 shrink-0">
                   {penaltiesHistory.length}
                 </span>
               )}
@@ -626,9 +636,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                           <Medal className="w-3.5 h-3.5 text-slate-300" />
                           2° LUGAR - PLATA
                         </span>
-                        <span className="text-xs font-mono font-bold text-amber-400">
-                          #{rankedResults[1].dancer.bibNumber}
-                        </span>
+                        {!isSalsaMode && rankedResults[1].dancer.bibNumber && (
+                          <span className="text-xs font-mono font-bold text-amber-400">
+                            #{rankedResults[1].dancer.bibNumber}
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-lg font-bold text-white mt-1">
                         {rankedResults[1].dancer.name}
@@ -666,9 +678,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                           <Crown className="w-4 h-4 fill-slate-950" />
                           1° LUGAR - CAMPEÓN ORO
                         </span>
-                        <span className="text-sm font-mono font-black text-amber-400">
-                          #{rankedResults[0].dancer.bibNumber}
-                        </span>
+                        {!isSalsaMode && rankedResults[0].dancer.bibNumber && (
+                          <span className="text-sm font-mono font-black text-amber-400">
+                            #{rankedResults[0].dancer.bibNumber}
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-xl sm:text-2xl font-black text-white mt-2">
                         {rankedResults[0].dancer.name}
@@ -706,9 +720,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                           <Medal className="w-3.5 h-3.5 text-amber-600" />
                           3° LUGAR - BRONCE
                         </span>
-                        <span className="text-xs font-mono font-bold text-amber-400">
-                          #{rankedResults[2].dancer.bibNumber}
-                        </span>
+                        {!isSalsaMode && rankedResults[2].dancer.bibNumber && (
+                          <span className="text-xs font-mono font-bold text-amber-400">
+                            #{rankedResults[2].dancer.bibNumber}
+                          </span>
+                        )}
                       </div>
                       <h3 className="text-lg font-bold text-white mt-1">
                         {rankedResults[2].dancer.name}
@@ -766,9 +782,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                             </span>
                             <div>
                               <div className="flex items-center gap-2">
-                                <span className="text-xs font-mono text-amber-400">
-                                  Dorsal #{item.dancer.bibNumber}
-                                </span>
+                                {!isSalsaMode && item.dancer.bibNumber && item.dancer.bibNumber.trim() !== '' && (
+                                  <span className="text-xs font-mono text-amber-400">
+                                    Dorsal #{item.dancer.bibNumber}
+                                  </span>
+                                )}
                                 <h4 className="text-sm font-bold text-white">
                                   {item.dancer.name}
                                 </h4>
@@ -1038,8 +1056,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
               </p>
             </div>
           ) : (
-            <div className="overflow-x-auto rounded-2xl border border-slate-800">
-              <table className="w-full text-left text-xs text-slate-200">
+            <div className="overflow-x-auto max-w-full rounded-2xl border border-slate-800">
+              <table className="w-full min-w-[640px] text-left text-xs text-slate-200">
                 <thead className="bg-slate-950 text-slate-400 font-semibold border-b border-slate-800">
                   <tr>
                     <th className="py-3 px-3">Bailarín / Dorsal</th>

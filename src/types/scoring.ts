@@ -9,8 +9,20 @@ export interface User {
   username: string;
   name: string;
   role: UserRole;
-  password?: string;
   judgeIndex?: number; // 1 to 10
+}
+
+export interface GeneratedCredential {
+  userId: string;
+  username: string;
+  initialPassword: string;
+}
+
+export interface UserUpdateResult {
+  success: boolean;
+  version?: number;
+  generatedCredentials?: GeneratedCredential[];
+  error?: string;
 }
 
 export interface Criterion {
@@ -25,23 +37,67 @@ export interface Modality {
   categoryId: string;
   name: string;
   order: number;
+  /** Tipo de ronda ('preliminary' | 'semifinal' | 'final'). Si no está configurado, no se asume ronda final. */
+  roundType?: 'preliminary' | 'semifinal' | 'final';
+  /** Medallistas adicionales configurados además del podio fijo de 3 puestos (entre 0 y 10). */
+  additionalMedalists?: number;
+  /** Identificadores de los jueces formalmente asignados al panel de esta ronda. */
+  assignedJudgeIds?: string[];
+  /** Escala mínima de calificación configurable (ej. 5.00 o 6.00) */
+  minScore?: number;
+  /** Escala máxima de calificación configurable (ej. 10.00) */
+  maxScore?: number;
+  /** Límite máximo de penalización configurable para la modalidad (override opcional) */
+  maxPenalty?: number;
+  /** Regla de competencia: indica si la modalidad utiliza dorsal (ej. Salsa normalmente false) */
+  usesBibNumber?: boolean;
 }
+
+export const MAX_SUPPORTED_SCORE = 100;
 
 export interface Category {
   id: string;
   name: string;
   order: number;
   modalities: Modality[];
+  /** Medallistas adicionales configurados para la categoría (entre 0 y 10). */
+  additionalMedalists?: number;
+  /** Escala mínima de calificación configurable para la categoría */
+  minScore?: number;
+  /** Escala máxima de calificación configurable para la categoría */
+  maxScore?: number;
+  /** Límite máximo de penalización configurable para la categoría (override opcional) */
+  maxPenalty?: number;
+  /** Regla de competencia: indica si la categoría utiliza dorsal */
+  usesBibNumber?: boolean;
+}
+
+export interface OfficialAbsenceHistoryEntry {
+  action: 'confirmed' | 'revoked';
+  userId: string;
+  userName: string;
+  timestamp: string;
+  reason: string;
+}
+
+export interface OfficialAbsenceRecord {
+  confirmed: boolean;
+  confirmedByUserId: string;
+  confirmedByUserName: string;
+  confirmedAt: string;
+  reason: string;
+  history?: OfficialAbsenceHistoryEntry[];
 }
 
 export interface Dancer {
   id: string;
-  bibNumber: string; // Dorsal / Número de orden
+  bibNumber?: string; // Dorsal / Número de orden (opcional; en Salsa normalmente no se usa)
   name: string; // Nombre del bailarín, pareja o grupo
   categoryId: string;
   modalityId: string;
   studioOrCountry?: string; // Academia, compañía o país
-  didNotShow?: boolean; // Artista o Grupo no se presentó
+  didNotShow?: boolean; // Compatibilidad histórica con bases previas
+  officialAbsence?: OfficialAbsenceRecord; // Acción explícita y auditada de confirmación de ausencia
 }
 
 export interface CriteriaScores {
@@ -54,13 +110,66 @@ export interface ScoreSubmission {
   judgeId: string;
   judgeName: string;
   criteriaScores: CriteriaScores;
-  penalty: number; // 0.3 to 3.0 (or 0 if none)
+  penalty: number; // Deducción reglamentaria (hasta el límite máximo configurado, o 0 si ninguna)
   penaltyReason?: string;
   totalCriteria: number;
   finalScore: number; // totalCriteria - penalty
   timestamp: string;
   confirmed: boolean;
-  didNotShow?: boolean; // Artista o Grupo no se presentó (puntaje 0)
+  didNotShow?: boolean; // Artista o Grupo no se presentó (reporte individual del juez)
+  didNotShowReported?: boolean; // Observación individual explícita de inasistencia emitida por este juez
+  /** Operación administrativa de corrección (mantenida explícitamente separada de las notas del panel) */
+  isAdministrativeCorrection?: boolean;
+  administrativeCorrectionByUserId?: string;
+  administrativeCorrectionAt?: string;
+  administrativeCorrectionReason?: string;
+  /** Identificador único de idempotencia para sincronización durable y deduplicación */
+  idempotencyKey?: string;
+  /**
+   * Revisión de ESTA calificación. Se incrementa cada vez que el servidor acepta un
+   * cambio sobre ella.
+   *
+   * Es deliberadamente por nota y no el `version` global del estado: ese cambia con
+   * cualquier escritura de cualquier juez en cualquier ronda, así que usarlo para
+   * detectar conflictos produciría falsos positivos constantes.
+   *
+   * El cliente lo reenvía como `expectedRevision`; si no coincide, el servidor responde
+   * 409 en vez de pisar la calificación de otro juez silenciosamente.
+   */
+  revision?: number;
+  /** Revisión que el cliente cree tener al enviar. Solo viaja hacia el servidor. */
+  expectedRevision?: number;
+  /**
+   * El cliente declara que esta escritura RESUELVE un conflicto 409 abierto.
+   *
+   * El servidor no puede deducirlo: `expectedRevision > 0` es igual en un guardado normal
+   * posterior al primero que en una resolución de conflicto, así que inferirlo etiquetaba
+   * como "resolvió un conflicto" a cada guardado normal y el registro quedaba inservible.
+   * Solo quien ya vio el 409 debe marcarlo.
+   */
+  resolvesConflict?: boolean;
+  /**
+   * La mesa de control trasladó esta nota desde otro participante.
+   *
+   * Viaja con la nota para que la interfaz no atribuya a esta una corrección administrativa
+   * que en realidad ocurrió sobre otro participante. El asiento `score_reassigned` de la
+   * auditoría es la fuente de verdad; esto es solo contexto para la vista.
+   */
+  transferredFrom?: {
+    dancerId: string;
+    dancerName: string;
+    movedByUserId: string;
+    movedAt: string;
+    reason: string;
+  };
+  /** Estado de sincronización local del dispositivo */
+  syncStatus?: 'pending' | 'sending' | 'confirmed' | 'failed_terminal';
+  /** Detalle del error de sincronización si la operación fue rechazada o falló */
+  syncError?: {
+    statusCode?: number;
+    message: string;
+    isTerminal: boolean;
+  };
 }
 
 export interface PodiumVote {
@@ -81,6 +190,7 @@ export interface DebateMessage {
   userRole: UserRole;
   message: string;
   timestamp: string;
+  isConvocation?: boolean;
 }
 
 export interface JudgeActivePresence {
@@ -93,7 +203,63 @@ export interface JudgeActivePresence {
   timestamp: string;
 }
 
+export interface TieResolutionRecord {
+  method: 'jury_deliberation' | 'tie_breaker_round';
+  participatingJudgeIds: string[];
+  resolvedRanking: {
+    participantId: string;
+    assignedRank: number;
+    notes?: string;
+  }[];
+  justificationNotes: string;
+  resolvedAt: string;
+  recordedByUserId: string;
+}
+
+export interface CompetitionSettings {
+  id?: string;
+  name?: string;
+  /** Escala mínima de calificación configurable por competencia (ej. 5.00 o 6.00) */
+  minScore?: number;
+  /** Escala máxima de calificación configurable por competencia (ej. 10.00) */
+  maxScore?: number;
+  /** Límite máximo de penalización configurable por competencia */
+  maxPenalty?: number;
+  stepIncrements?: number[];
+  /** Regla de competencia: indica si la competencia utiliza dorsales numéricos oficiales */
+  usesBibNumber?: boolean;
+  /** Reglas avanzadas o capacidades de competencia */
+  competitionRules?: {
+    usesBibNumber?: boolean;
+    [key: string]: any;
+  };
+}
+
+export type ScoreReviewStatus = 'pending' | 'approved' | 'rejected';
+
+export interface ScoreReviewRequest {
+  id: string;
+  scoreId: string;
+  dancerId: string;
+  dancerName: string;
+  bibNumber?: string;
+  categoryId: string;
+  categoryName?: string;
+  modalityId: string;
+  modalityName?: string;
+  judgeId: string;
+  judgeName: string;
+  reason: string;
+  createdAt: string;
+  status: ScoreReviewStatus;
+  resolvedAt?: string;
+  resolvedByUserId?: string;
+  resolvedByUserName?: string;
+  resolutionNotes?: string;
+}
+
 export interface AppDatabaseState {
+  competition?: CompetitionSettings;
   users: User[];
   categories: Category[];
   criteria: Criterion[];
@@ -102,7 +268,206 @@ export interface AppDatabaseState {
   podiumVotes: PodiumVote[];
   debateMessages: DebateMessage[];
   judgeActiveDancers?: Record<string, JudgeActivePresence>;
+  dismissedDebateVoteIds?: string[];
+  tieResolutions?: Record<string, TieResolutionRecord>;
+  scoreReviewRequests?: ScoreReviewRequest[];
   version: number;
+}
+
+/**
+ * Obtiene el valor mínimo de calificación efectivo respetando la jerarquía:
+ * Modalidad -> Categoría -> Competencia -> valor por defecto (5.00).
+ */
+export function getEffectiveMinScore(
+  stateOrCompetition?: { minScore?: number; competition?: { minScore?: number } } | null,
+  category?: { minScore?: number } | null,
+  modality?: { minScore?: number } | null
+): number {
+  if (modality?.minScore !== undefined && Number.isFinite(modality.minScore)) {
+    return modality.minScore;
+  }
+  if (category?.minScore !== undefined && Number.isFinite(category.minScore)) {
+    return category.minScore;
+  }
+  if (stateOrCompetition?.competition?.minScore !== undefined && Number.isFinite(stateOrCompetition.competition.minScore)) {
+    return stateOrCompetition.competition.minScore;
+  }
+  if (stateOrCompetition?.minScore !== undefined && Number.isFinite(stateOrCompetition.minScore)) {
+    return stateOrCompetition.minScore;
+  }
+  return 5.0;
+}
+
+/**
+ * Obtiene el valor máximo de calificación efectivo respetando la jerarquía:
+ * Modalidad -> Categoría -> Competencia -> valor por defecto (10.00).
+ */
+export function getEffectiveMaxScore(
+  stateOrCompetition?: { maxScore?: number; competition?: { maxScore?: number } } | null,
+  category?: { maxScore?: number } | null,
+  modality?: { maxScore?: number } | null
+): number {
+  if (modality?.maxScore !== undefined && Number.isFinite(modality.maxScore)) {
+    return modality.maxScore;
+  }
+  if (category?.maxScore !== undefined && Number.isFinite(category.maxScore)) {
+    return category.maxScore;
+  }
+  if (stateOrCompetition?.competition?.maxScore !== undefined && Number.isFinite(stateOrCompetition.competition.maxScore)) {
+    return stateOrCompetition.competition.maxScore;
+  }
+  if (stateOrCompetition?.maxScore !== undefined && Number.isFinite(stateOrCompetition.maxScore)) {
+    return stateOrCompetition.maxScore;
+  }
+  return 10.0;
+}
+
+/**
+ * Determina si el uso de dorsales está activo para la competencia, categoría o modalidad dada.
+ *
+ * Jerarquía de resolución configurable (AGENTS.md):
+ * 1. Modality.usesBibNumber (si está definido explícitamente como booleano)
+ * 2. Category.usesBibNumber (si está definido explícitamente como booleano)
+ * 3. CompetitionSettings.usesBibNumber (si está definido explícitamente como booleano)
+ * 4. Por defecto: true (compatibilidad hacia atrás con certámenes que utilizan dorsal)
+ */
+export function isBibNumberEnabled(
+  stateOrCompetition?: any | null,
+  category?: { usesBibNumber?: boolean } | null,
+  modality?: { usesBibNumber?: boolean } | null
+): boolean {
+  if (modality && typeof modality.usesBibNumber === 'boolean') {
+    return modality.usesBibNumber;
+  }
+  if (category && typeof category.usesBibNumber === 'boolean') {
+    return category.usesBibNumber;
+  }
+
+  const comp =
+    stateOrCompetition && 'competition' in stateOrCompetition && stateOrCompetition.competition
+      ? stateOrCompetition.competition
+      : stateOrCompetition;
+
+  if (comp) {
+    if (comp.competitionRules && typeof comp.competitionRules.usesBibNumber === 'boolean') {
+      return comp.competitionRules.usesBibNumber;
+    }
+    if (typeof comp.usesBibNumber === 'boolean') {
+      return comp.usesBibNumber;
+    }
+  }
+
+  return true;
+}
+
+export const MIN_PENALTY = 0.3;
+
+/**
+ * Valida si un número tiene a lo sumo dos decimales reales.
+ */
+export function hasMaxTwoDecimals(num: number): boolean {
+  if (typeof num !== 'number' || !Number.isFinite(num)) return false;
+  const rounded = Math.round(num * 100) / 100;
+  return Math.abs(num - rounded) < 1e-9;
+}
+
+/**
+ * Valida la configuración de límite máximo de penalización (maxPenalty).
+ * - undefined o null: válido (hereda del nivel superior).
+ * - 0.00: válido (deshabilita penalizaciones positivas).
+ * - >= 0.30: válido (permite penalizaciones desde 0.30 hasta el límite).
+ * - > 0 y < 0.30: inválido (la penalización mínima reglamentaria es 0.30).
+ * - Negativos o más de 2 decimales: inválidos.
+ */
+export function validateMaxPenaltyConfig(
+  val: number | null | undefined
+): { valid: boolean; error?: string } {
+  if (val === undefined || val === null) {
+    return { valid: true };
+  }
+  if (typeof val !== 'number' || isNaN(val) || !Number.isFinite(val)) {
+    return { valid: false, error: 'El límite máximo de penalización debe ser un número finito.' };
+  }
+  if (val < 0) {
+    return { valid: false, error: 'El límite máximo de penalización no puede ser negativo.' };
+  }
+  if (!hasMaxTwoDecimals(val)) {
+    return { valid: false, error: 'El límite máximo de penalización no puede tener más de dos decimales.' };
+  }
+  if (val > 0 && val < MIN_PENALTY) {
+    return {
+      valid: false,
+      error: `El límite máximo de penalización debe ser 0.00 (deshabilitado) o al menos ${MIN_PENALTY.toFixed(2)} (penalización mínima).`,
+    };
+  }
+  return { valid: true };
+}
+
+/**
+ * Obtiene el valor máximo de penalización efectivo respetando la jerarquía:
+ * Modalidad -> Categoría -> Competencia -> valor por defecto documentado (3.00).
+ * Los valores válidos son 0.00 (deshabilitado) o >= 0.30 con máximo 2 decimales.
+ */
+export function getEffectiveMaxPenalty(
+  stateOrCompetition?: { maxPenalty?: number | null; competition?: { maxPenalty?: number | null } } | null,
+  category?: { maxPenalty?: number | null } | null,
+  modality?: { maxPenalty?: number | null } | null
+): number {
+  if (
+    modality?.maxPenalty !== undefined &&
+    modality.maxPenalty !== null &&
+    Number.isFinite(modality.maxPenalty) &&
+    modality.maxPenalty >= 0 &&
+    (modality.maxPenalty === 0 || modality.maxPenalty >= MIN_PENALTY)
+  ) {
+    return Math.round(modality.maxPenalty * 100) / 100;
+  }
+  if (
+    category?.maxPenalty !== undefined &&
+    category.maxPenalty !== null &&
+    Number.isFinite(category.maxPenalty) &&
+    category.maxPenalty >= 0 &&
+    (category.maxPenalty === 0 || category.maxPenalty >= MIN_PENALTY)
+  ) {
+    return Math.round(category.maxPenalty * 100) / 100;
+  }
+  if (
+    stateOrCompetition?.competition?.maxPenalty !== undefined &&
+    stateOrCompetition.competition.maxPenalty !== null &&
+    Number.isFinite(stateOrCompetition.competition.maxPenalty) &&
+    stateOrCompetition.competition.maxPenalty >= 0 &&
+    (stateOrCompetition.competition.maxPenalty === 0 || stateOrCompetition.competition.maxPenalty >= MIN_PENALTY)
+  ) {
+    return Math.round(stateOrCompetition.competition.maxPenalty * 100) / 100;
+  }
+  if (
+    stateOrCompetition?.maxPenalty !== undefined &&
+    stateOrCompetition.maxPenalty !== null &&
+    Number.isFinite(stateOrCompetition.maxPenalty) &&
+    stateOrCompetition.maxPenalty >= 0 &&
+    (stateOrCompetition.maxPenalty === 0 || stateOrCompetition.maxPenalty >= MIN_PENALTY)
+  ) {
+    return Math.round(stateOrCompetition.maxPenalty * 100) / 100;
+  }
+  return 3.0;
+}
+
+/**
+ * Determina si un participante tiene una ausencia oficial confirmada.
+ * Regla de negocio:
+ * - El reporte individual de inasistencia de un juez es solo una observación y NO confirma la ausencia oficial.
+ * - Una ausencia oficial requiere la acción explícita y autorizada (officialAbsence.confirmed = true).
+ * - Para compatibilidad con bases históricas sin el nuevo campo, respeta dancer.didNotShow si no existe officialAbsence.
+ */
+export function isDancerOfficiallyAbsent(dancer?: {
+  didNotShow?: boolean;
+  officialAbsence?: { confirmed?: boolean };
+} | null): boolean {
+  if (!dancer) return false;
+  if (dancer.officialAbsence?.confirmed !== undefined) {
+    return Boolean(dancer.officialAbsence.confirmed);
+  }
+  return Boolean(dancer.didNotShow);
 }
 
 export interface DancerResult {
@@ -125,6 +490,7 @@ export interface DancerResult {
   rank: number;
   isPodium: boolean;        // 1st, 2nd, 3rd
   isRecognition: boolean;   // 4th to 10th
+  isTied?: boolean;
   didNotShow?: boolean;     // Artista o Grupo no se presentó
 }
 
@@ -142,18 +508,18 @@ export const INITIAL_CRITERIA: Criterion[] = [
 ];
 
 export const INITIAL_USERS: User[] = [
-  { id: 'usr-admin', username: 'admin', name: 'Administrador de Torneo', role: 'admin', password: 'admin' },
-  { id: 'usr-superadmin', username: 'superadmin', name: 'Super Administrador', role: 'superadmin', password: 'super' },
-  { id: 'usr-juez-1', username: 'juez1', name: 'Juez 1 - Técnica', role: 'judge', judgeIndex: 1, password: 'juez1' },
-  { id: 'usr-juez-2', username: 'juez2', name: 'Juez 2 - Musicalidad', role: 'judge', judgeIndex: 2, password: 'juez2' },
-  { id: 'usr-juez-3', username: 'juez3', name: 'Juez 3 - Interpretación', role: 'judge', judgeIndex: 3, password: 'juez3' },
-  { id: 'usr-juez-4', username: 'juez4', name: 'Juez 4 - Coreografía', role: 'judge', judgeIndex: 4, password: 'juez4' },
-  { id: 'usr-juez-5', username: 'juez5', name: 'Juez 5 - Dificultad', role: 'judge', judgeIndex: 5, password: 'juez5' },
-  { id: 'usr-juez-6', username: 'juez6', name: 'Juez 6 - Creatividad', role: 'judge', judgeIndex: 6, password: 'juez6' },
-  { id: 'usr-juez-7', username: 'juez7', name: 'Juez 7 - Sincronismo', role: 'judge', judgeIndex: 7, password: 'juez7' },
-  { id: 'usr-juez-8', username: 'juez8', name: 'Juez 8 - Puesta en Escena', role: 'judge', judgeIndex: 8, password: 'juez8' },
-  { id: 'usr-juez-9', username: 'juez9', name: 'Juez 9 - Estilo', role: 'judge', judgeIndex: 9, password: 'juez9' },
-  { id: 'usr-juez-10', username: 'juez10', name: 'Juez 10 - Expresión', role: 'judge', judgeIndex: 10, password: 'juez10' },
+  { id: 'usr-admin', username: 'admin', name: 'Administrador de Torneo', role: 'admin' },
+  { id: 'usr-superadmin', username: 'superadmin', name: 'Super Administrador', role: 'superadmin' },
+  { id: 'usr-juez-1', username: 'juez1', name: 'Juez 1 - Técnica', role: 'judge', judgeIndex: 1 },
+  { id: 'usr-juez-2', username: 'juez2', name: 'Juez 2 - Musicalidad', role: 'judge', judgeIndex: 2 },
+  { id: 'usr-juez-3', username: 'juez3', name: 'Juez 3 - Interpretación', role: 'judge', judgeIndex: 3 },
+  { id: 'usr-juez-4', username: 'juez4', name: 'Juez 4 - Coreografía', role: 'judge', judgeIndex: 4 },
+  { id: 'usr-juez-5', username: 'juez5', name: 'Juez 5 - Dificultad', role: 'judge', judgeIndex: 5 },
+  { id: 'usr-juez-6', username: 'juez6', name: 'Juez 6 - Creatividad', role: 'judge', judgeIndex: 6 },
+  { id: 'usr-juez-7', username: 'juez7', name: 'Juez 7 - Sincronismo', role: 'judge', judgeIndex: 7 },
+  { id: 'usr-juez-8', username: 'juez8', name: 'Juez 8 - Puesta en Escena', role: 'judge', judgeIndex: 8 },
+  { id: 'usr-juez-9', username: 'juez9', name: 'Juez 9 - Estilo', role: 'judge', judgeIndex: 9 },
+  { id: 'usr-juez-10', username: 'juez10', name: 'Juez 10 - Expresión', role: 'judge', judgeIndex: 10 },
 ];
 
 export const INITIAL_CATEGORIES: Category[] = [

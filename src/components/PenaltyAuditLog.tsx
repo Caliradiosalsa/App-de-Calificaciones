@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { ScoreSubmission, Dancer, Category, User } from '../types/scoring';
+import { ScoreSubmission, Dancer, Category, User, isDancerOfficiallyAbsent } from '../types/scoring';
 import { formatScore } from '../utils/numberParser';
 import {
   AlertTriangle,
@@ -15,7 +15,8 @@ import {
   CheckCircle2,
   HelpCircle,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { loadXLSX } from '../utils/importer';
+import { buildCsvContent, sanitizeFilename } from '../utils/exportFormatter';
 
 interface PenaltyAuditLogProps {
   scores: ScoreSubmission[];
@@ -45,7 +46,8 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
       const judgeUser = users.find((u) => u.id === s.judgeId);
 
       const penaltyVal = typeof s.penalty === 'number' ? s.penalty : 0;
-      const isAbsent = s.didNotShow || dancer?.didNotShow;
+      const isAbsent = isDancerOfficiallyAbsent(dancer);
+      const isJudgeReportedAbsent = Boolean(s.didNotShow);
 
       return {
         id: s.id,
@@ -158,7 +160,8 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
   }, [logEntries, filterType, selectedJudge, selectedCategory, searchTerm, sortBy]);
 
   // Export to Excel
-  const handleExportExcel = () => {
+  const handleExportExcel = async () => {
+    const XLSX = await loadXLSX();
     const rows = filteredEntries.map((e) => ({
       'ID Calificación': e.id,
       'Fecha y Hora': e.timestamp.toLocaleString(),
@@ -180,7 +183,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
     XLSX.utils.book_append_sheet(wb, ws, 'Log de Penalizaciones');
     XLSX.writeFile(
       wb,
-      `Auditoria_Penalizaciones_${new Date().toISOString().slice(0, 10)}.xlsx`
+      sanitizeFilename(`Auditoria_Penalizaciones_${new Date().toISOString().slice(0, 10)}.xlsx`)
     );
   };
 
@@ -214,25 +217,13 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
       formatScore(e.finalScore),
     ]);
 
-    const escapeCsv = (str: string) => {
-      if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes(';')) {
-        return `"${str.replace(/"/g, '""')}"`;
-      }
-      return str;
-    };
-
-    const csvContent =
-      '\uFEFF' +
-      [
-        headers.map(escapeCsv).join(';'),
-        ...rows.map((row) => row.map(escapeCsv).join(';')),
-      ].join('\r\n');
+    const csvContent = buildCsvContent(headers, rows);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `Log_Penalizaciones_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', sanitizeFilename(`Log_Penalizaciones_${new Date().toISOString().slice(0, 10)}.csv`));
     document.body.appendChild(link);
     link.click();
     link.remove();

@@ -46,7 +46,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-6">
+    <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6">
       {/* Category selection view */}
       {!selectedCategory ? (
         <div>
@@ -63,13 +63,14 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
 
             {/* Search filter */}
             <div className="relative w-full sm:w-72">
-              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-3.5 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Buscar categoría..."
-                className="w-full pl-9 pr-4 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-hidden focus:border-amber-400"
+                aria-label="Buscar categoría"
+                className="w-full min-h-11 pl-9 pr-4 py-2 bg-slate-900 border border-slate-800 rounded-xl text-xs text-white placeholder-slate-400 focus:outline-hidden focus:border-amber-400 focus-visible:ring-2 focus-visible:ring-amber-400"
               />
             </div>
           </div>
@@ -130,7 +131,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
                 <button
                   key={category.id}
                   onClick={() => setActiveCategoryId(category.id)}
-                  className="group p-5 rounded-2xl bg-slate-900 border border-slate-800/80 hover:border-amber-400/60 hover:bg-slate-850 transition-all text-left flex flex-col justify-between shadow-sm relative overflow-hidden"
+                  className="group p-5 rounded-2xl bg-slate-900 border border-slate-800/80 hover:border-amber-400/60 hover:bg-slate-850 transition-all text-left flex flex-col justify-between shadow-sm relative overflow-hidden focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
                 >
                   <div>
                     <div className="flex items-start justify-between gap-2 mb-2">
@@ -147,7 +148,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
                           En progreso ({catPercentage}%)
                         </span>
                       ) : (
-                        <span className="text-[11px] font-medium text-slate-500 bg-slate-800/50 px-2 py-0.5 rounded-full">
+                        <span className="text-[11px] font-semibold text-slate-400 bg-slate-800/80 px-2 py-0.5 rounded-full">
                           Pendiente
                         </span>
                       )}
@@ -205,7 +206,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
         <div>
           <button
             onClick={() => setActiveCategoryId(null)}
-            className="flex items-center gap-2 text-xs font-semibold text-amber-400 hover:text-amber-300 mb-4 transition"
+            className="-ml-2 flex items-center gap-2 min-h-11 px-2 text-xs font-semibold text-amber-400 hover:text-amber-300 mb-4 transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400"
           >
             <ArrowLeft className="w-4 h-4" />
             <span>Volver a todas las categorías</span>
@@ -236,7 +237,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
                 <button
                   key={modality.id}
                   onClick={() => onSelectRound(selectedCategory.id, modality.id)}
-                  className="p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-amber-400/80 hover:bg-slate-850 transition text-left flex flex-col justify-between shadow-sm group"
+                  className="p-5 rounded-2xl bg-slate-900 border border-slate-800 hover:border-amber-400/80 hover:bg-slate-850 transition text-left flex flex-col justify-between shadow-sm group focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
                 >
                   <div>
                     <div className="flex items-center justify-between mb-3">
@@ -253,7 +254,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
                           {progress.scored}/{progress.total} ({modPercentage}%)
                         </span>
                       ) : (
-                        <span className="text-[11px] text-slate-500 font-medium">
+                        <span className="text-[11px] text-slate-400 font-semibold bg-slate-800/80 px-2 py-0.5 rounded-full">
                           0/{progress.total}
                         </span>
                       )}

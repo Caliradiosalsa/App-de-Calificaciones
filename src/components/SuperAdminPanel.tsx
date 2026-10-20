@@ -1,12 +1,29 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   User,
+  UserRole,
+  UserUpdateResult,
   ScoreSubmission,
   Dancer,
   Category,
   AppDatabaseState,
+  CompetitionSettings,
+  TieResolutionRecord,
+  isBibNumberEnabled,
+  getEffectiveMinScore,
+  getEffectiveMaxScore,
+  getEffectiveMaxPenalty,
+  isDancerOfficiallyAbsent,
+  MAX_SUPPORTED_SCORE,
 } from '../types/scoring';
-import { formatScore } from '../utils/numberParser';
+import {
+  formatScore,
+  parseFlexibleDecimal,
+  parsePenaltyDecimal,
+  validateMaxPenaltyConfig,
+} from '../utils/numberParser';
+import { buildCsvContent, sanitizeFilename, getExportPositionLabel } from '../utils/exportFormatter';
+import { calculateRoundResults } from '../utils/roundResults';
 import {
   Shield,
   Key,
@@ -21,8 +38,11 @@ import {
   X,
   FileSpreadsheet,
   ShieldAlert,
+  Copy,
+  UserPlus,
+  Sliders,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { loadXLSX } from '../utils/importer';
 import { PenaltyAuditLog } from './PenaltyAuditLog';
 
 interface SuperAdminPanelProps {
@@ -31,11 +51,22 @@ interface SuperAdminPanelProps {
   dancers: Dancer[];
   categories: Category[];
   fullDatabaseState: AppDatabaseState;
-  onUpdateUsers: (users: User[]) => Promise<void>;
+  competition?: CompetitionSettings;
+  tieResolutions?: Record<string, TieResolutionRecord>;
+  onUpdateUsers: (users: (User & { newPassword?: string })[]) => Promise<UserUpdateResult | void>;
+  onCreateUser?: (userData: {
+    name: string;
+    username: string;
+    role: UserRole;
+    judgeIndex?: number;
+    password?: string;
+  }) => Promise<{ success: boolean; user?: User; initialPassword?: string; error?: string }>;
   onUpdateScore: (scoreId: string, updates: Partial<ScoreSubmission>) => Promise<void>;
   onDeleteScore: (scoreId: string) => Promise<void>;
   onResetDatabase: (options: { keepConfig?: boolean }) => Promise<void>;
   onRestoreBackup: (state: AppDatabaseState) => Promise<void>;
+  onUpdateCompetition?: (settings: CompetitionSettings) => Promise<CompetitionSettings | void>;
+  onOpenExportCenter?: () => void;
 }
 
 export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
@@ -44,13 +75,36 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   dancers,
   categories,
   fullDatabaseState,
+  competition,
+  tieResolutions,
   onUpdateUsers,
+  onCreateUser,
   onUpdateScore,
   onDeleteScore,
   onResetDatabase,
   onRestoreBackup,
+  onUpdateCompetition,
+  onOpenExportCenter,
 }) => {
-  const [subTab, setSubTab] = useState<'judges' | 'scores' | 'penalties' | 'database'>('judges');
+  const [subTab, setSubTab] = useState<'judges' | 'scores' | 'penalties' | 'database' | 'competition'>('judges');
+
+  // One-time credential display alert (strictly in-memory, never stored in localStorage/sessionStorage)
+  const [showCredentialsAlert, setShowCredentialsAlert] = useState<{
+    username: string;
+    initialPassword: string;
+  } | null>(null);
+  const [copied, setCopied] = useState(false);
+
+  // Create Judge form state
+  const [isCreatingJudge, setIsCreatingJudge] = useState(false);
+  const [newJudgeName, setNewJudgeName] = useState('');
+  const [newJudgeUsername, setNewJudgeUsername] = useState('');
+  const [newJudgeIndex, setNewJudgeIndex] = useState<number>(() => {
+    return users.filter((u) => u.role === 'judge').length + 1;
+  });
+  const [newJudgePassword, setNewJudgePassword] = useState('');
+  const [createError, setCreateError] = useState<string | null>(null);
+  const [isSubmittingUser, setIsSubmittingUser] = useState(false);
 
   // Edit user state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
@@ -64,12 +118,102 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const [editScorePenalty, setEditScorePenalty] = useState<string>('');
   const [editScorePenaltyReason, setEditScorePenaltyReason] = useState<string>('');
 
+  // Competition settings state & effective scores
+  const compSettings = competition || fullDatabaseState.competition;
+  const effectiveMinScore = getEffectiveMinScore(fullDatabaseState);
+  const effectiveMaxScore = getEffectiveMaxScore(fullDatabaseState);
+
+  const [minScoreInput, setMinScoreInput] = useState<string>(() =>
+    (compSettings?.minScore ?? 5.0).toFixed(2)
+  );
+  const [maxScoreInput, setMaxScoreInput] = useState<string>(() =>
+    (compSettings?.maxScore ?? 10.0).toFixed(2)
+  );
+  const [maxPenaltyInput, setMaxPenaltyInput] = useState<string>(() =>
+    compSettings?.maxPenalty !== undefined ? compSettings.maxPenalty.toFixed(2) : ''
+  );
+  const [compNameInput, setCompNameInput] = useState<string>(() =>
+    compSettings?.name || ''
+  );
+  const [isSavingComp, setIsSavingComp] = useState(false);
+  const [compSuccess, setCompSuccess] = useState(false);
+  const [compError, setCompError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (compSettings?.minScore !== undefined) {
+      setMinScoreInput(compSettings.minScore.toFixed(2));
+    }
+    if (compSettings?.maxScore !== undefined) {
+      setMaxScoreInput(compSettings.maxScore.toFixed(2));
+    }
+    if (compSettings?.maxPenalty !== undefined) {
+      setMaxPenaltyInput(compSettings.maxPenalty.toFixed(2));
+    } else {
+      setMaxPenaltyInput('');
+    }
+    if (compSettings?.name !== undefined) {
+      setCompNameInput(compSettings.name);
+    }
+  }, [compSettings]);
+
+  const handleSaveCompetition = async () => {
+    if (!onUpdateCompetition) return;
+    const minVal = parseFlexibleDecimal(minScoreInput);
+    const maxVal = parseFlexibleDecimal(maxScoreInput);
+
+    if (minVal === null || minVal < 0 || minVal > MAX_SUPPORTED_SCORE) {
+      setCompError(`La calificación mínima debe ser un número finito entre 0 y ${MAX_SUPPORTED_SCORE}.`);
+      return;
+    }
+    if (maxVal === null || maxVal <= 0 || maxVal > MAX_SUPPORTED_SCORE) {
+      setCompError(`La calificación máxima debe ser un número finito mayor que 0 y hasta ${MAX_SUPPORTED_SCORE}.`);
+      return;
+    }
+    if (minVal >= maxVal) {
+      setCompError('La calificación mínima debe ser inferior a la calificación máxima.');
+      return;
+    }
+
+    let maxPenaltyVal: number | undefined = undefined;
+    if (maxPenaltyInput.trim() !== '') {
+      const parsedPen = parsePenaltyDecimal(maxPenaltyInput);
+      if (parsedPen.error || parsedPen.value === null) {
+        setCompError(parsedPen.error || 'La penalización máxima debe ser un número válido.');
+        return;
+      }
+      const validation = validateMaxPenaltyConfig(parsedPen.value);
+      if (!validation.valid) {
+        setCompError(validation.error!);
+        return;
+      }
+      maxPenaltyVal = parsedPen.value;
+    }
+
+    setIsSavingComp(true);
+    setCompError(null);
+    try {
+      await onUpdateCompetition({
+        ...(compSettings || {}),
+        name: compNameInput.trim() || undefined,
+        minScore: minVal,
+        maxScore: maxVal,
+        maxPenalty: maxPenaltyVal,
+      });
+      setCompSuccess(true);
+      setTimeout(() => setCompSuccess(false), 3000);
+    } catch (err: any) {
+      setCompError(err.message || 'Error al guardar la configuración de competencia');
+    } finally {
+      setIsSavingComp(false);
+    }
+  };
+
   // Handle User Edit
   const handleStartEditUser = (user: User) => {
     setEditingUserId(user.id);
     setEditUserName(user.name);
     setEditUserUsername(user.username);
-    setEditUserPassword(user.password || '');
+    setEditUserPassword('');
   };
 
   const handleSaveUser = async (userId: string) => {
@@ -80,13 +224,61 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           ...u,
           name: editUserName.trim(),
           username: editUserUsername.trim(),
-          password: editUserPassword.trim() || u.password,
+          ...(editUserPassword.trim() ? { newPassword: editUserPassword.trim() } : {}),
         };
       }
       return u;
     });
-    await onUpdateUsers(updated);
+    const result = await onUpdateUsers(updated);
+    if (result && result.generatedCredentials && result.generatedCredentials.length > 0) {
+      const first = result.generatedCredentials[0];
+      setShowCredentialsAlert({
+        username: first.username,
+        initialPassword: first.initialPassword,
+      });
+    }
     setEditingUserId(null);
+  };
+
+  const handleCopyCredentials = () => {
+    if (!showCredentialsAlert) return;
+    navigator.clipboard.writeText(showCredentialsAlert.initialPassword);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 2000);
+  };
+
+  const handleCreateJudge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newJudgeName.trim() || !newJudgeUsername.trim()) return;
+    setCreateError(null);
+    setIsSubmittingUser(true);
+
+    try {
+      if (onCreateUser) {
+        const res = await onCreateUser({
+          name: newJudgeName.trim(),
+          username: newJudgeUsername.trim().toLowerCase(),
+          role: 'judge',
+          judgeIndex: newJudgeIndex || (users.filter((u) => u.role === 'judge').length + 1),
+          password: newJudgePassword.trim() || undefined,
+        });
+
+        if (res.success && res.initialPassword) {
+          setShowCredentialsAlert({
+            username: res.user?.username || newJudgeUsername.trim().toLowerCase(),
+            initialPassword: res.initialPassword,
+          });
+          setIsCreatingJudge(false);
+          setNewJudgeName('');
+          setNewJudgeUsername('');
+          setNewJudgePassword('');
+        } else if (!res.success) {
+          setCreateError(res.error || 'Error al crear la cuenta del juez.');
+        }
+      }
+    } finally {
+      setIsSubmittingUser(false);
+    }
   };
 
   // Handle Score Override
@@ -99,13 +291,47 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
   const handleSaveScore = async (scoreId: string) => {
     const finalVal = parseFloat(editScoreFinal.replace(/,/g, '.'));
-    const penVal = parseFloat(editScorePenalty.replace(/,/g, '.'));
-    if (isNaN(finalVal) || isNaN(penVal)) return;
+    const parsedPen = parsePenaltyDecimal(editScorePenalty);
+    if (isNaN(finalVal) || parsedPen.error || parsedPen.value === null) {
+      alert(parsedPen.error || 'Valores de calificación o penalización inválidos.');
+      return;
+    }
+    const penVal = parsedPen.value;
+
+    const reason = editScorePenaltyReason.trim();
+    if (!reason) {
+      alert('El motivo de la corrección administrativa es obligatorio.');
+      return;
+    }
+
+    const score = scores.find((s) => s.id === scoreId);
+    const dancer = dancers.find((d) => d.id === score?.dancerId);
+    const category = categories.find((c) => c.id === dancer?.categoryId);
+    const modality = category?.modalities.find((m) => m.id === dancer?.modalityId);
+    const minScore = getEffectiveMinScore(fullDatabaseState, category, modality);
+    const effectiveMaxPen = getEffectiveMaxPenalty(fullDatabaseState, category, modality);
+    const baseCrit = score?.totalCriteria ?? Math.round((finalVal + penVal) * 100) / 100;
+    const net = Math.round((baseCrit - penVal) * 100) / 100;
+
+    if (penVal > effectiveMaxPen) {
+      alert(
+        `La penalización (${penVal.toFixed(2)}) supera el límite máximo permitido (${effectiveMaxPen.toFixed(2)}). Penalización rechazada.`
+      );
+      return;
+    }
+
+    if (penVal > 0 && net < minScore) {
+      alert(
+        `La penalización (${penVal.toFixed(2)}) reduce la nota a ${net.toFixed(2)}, por debajo del mínimo permitido (${minScore.toFixed(2)}). Penalización rechazada.`
+      );
+      return;
+    }
 
     await onUpdateScore(scoreId, {
-      finalScore: Math.round(finalVal * 100) / 100,
+      finalScore: net,
       penalty: Math.round(penVal * 100) / 100,
-      penaltyReason: editScorePenaltyReason.trim() || undefined,
+      penaltyReason: reason,
+      administrativeCorrectionReason: reason,
     });
     setEditingScoreId(null);
   };
@@ -121,11 +347,16 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     downloadAnchor.remove();
   };
 
-  // Export final results table and rankings to a downloadable CSV
+  // Export final results table and rankings to a downloadable CSV using canonical engine
   const handleExportFinalResultsCSV = () => {
+    const activeCompetition = competition || fullDatabaseState.competition;
+    const hasAnyBib = categories.some((cat) =>
+      cat.modalities.some((mod) => isBibNumberEnabled(activeCompetition, cat, mod))
+    );
+
     const headers = [
       'Posición',
-      'Dorsal',
+      ...(hasAnyBib ? ['Dorsal'] : []),
       'Artista / Grupo',
       'Categoría',
       'Modalidad',
@@ -133,118 +364,80 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       'Jueces que Evaluaron',
       'Promedio Criterios Base',
       'Total Deducciones',
-      'Puntaje Neto Final (Escala 5.00 - 10.00)',
+      'Puntaje Neto Final',
       'Sumatoria Total Puntos',
       'Detalle por Juez (Puntaje y Penalización)',
     ];
 
     const rows: string[][] = [];
+    const activeTieResolutions = tieResolutions || fullDatabaseState.tieResolutions;
 
     categories.forEach((cat) => {
       cat.modalities.forEach((mod) => {
-        const modDancers = dancers.filter(
-          (d) => d.categoryId === cat.id && d.modalityId === mod.id
-        );
-        if (modDancers.length === 0) return;
-
-        const results = modDancers.map((dancer) => {
-          const dancerScores = scores.filter((s) => s.dancerId === dancer.id);
-          const judgeCount = dancerScores.length;
-          const isAbsent = dancer.didNotShow || dancerScores.some((s) => s.didNotShow);
-
-          const criteriaSum = dancerScores.reduce((acc, s) => {
-            const val = s.totalCriteria > 10 ? Math.round((s.totalCriteria / 10) * 100) / 100 : s.totalCriteria;
-            return acc + val;
-          }, 0);
-          const penaltySum = dancerScores.reduce((acc, s) => acc + s.penalty, 0);
-
-          // Net average strictly clamped on 5.00 - 10.00 scale
-          const finalNet = isAbsent
-            ? 0
-            : judgeCount > 0
-            ? Math.min(10.0, Math.max(5.0, Math.round(((criteriaSum - penaltySum) / judgeCount) * 100) / 100))
-            : 0;
-
-          const totalAccumulatedNet = isAbsent ? 0 : Math.max(0, Math.round((criteriaSum - penaltySum) * 100) / 100);
-
-          const judgeBreakdown = dancerScores
-            .map((s) => {
-              const crit = s.totalCriteria > 10 ? Math.round((s.totalCriteria / 10) * 100) / 100 : s.totalCriteria;
-              const net = s.finalScore > 10 ? Math.max(0, Math.round((crit - s.penalty) * 100) / 100) : s.finalScore;
-              return `${s.judgeName}: ${formatScore(net)}${s.penalty > 0 ? ` (-${formatScore(s.penalty)} pts: ${s.penaltyReason || 'Falta'})` : ''}`;
-            })
-            .join(' | ');
-
-          return {
-            dancer,
-            catName: cat.name,
-            modName: mod.name,
-            judgeCount,
-            criteriaBaseAvg: isAbsent ? 0 : judgeCount > 0 ? Math.round((criteriaSum / judgeCount) * 100) / 100 : 0,
-            penaltySum: Math.round(penaltySum * 100) / 100,
-            finalNet: isAbsent ? 0 : finalNet,
-            totalAccumulatedNet: isAbsent ? 0 : totalAccumulatedNet,
-            judgeBreakdown: isAbsent ? 'No se presentó (0 pts)' : (judgeBreakdown || 'Sin evaluaciones registradas'),
-            isAbsent,
-          };
+        const roundKey = `${cat.id}_${mod.id}`;
+        const summary = calculateRoundResults({
+          category: cat,
+          modality: mod,
+          dancers,
+          scores,
+          competition: activeCompetition,
+          tieResolution: activeTieResolutions?.[roundKey],
+          options: {
+            includeUnassignedScoresIfNoPanel: true,
+            applyTieResolution: true,
+          },
         });
 
-        // Sort: absent at the end, then descending by final net score
-        results.sort((a, b) => {
-          if (a.isAbsent && !b.isAbsent) return 1;
-          if (!a.isAbsent && b.isAbsent) return -1;
-          return b.finalNet - a.finalNet;
-        });
+        if (summary.rankedResults.length === 0) return;
 
-        let currentRank = 1;
-        results.forEach((r) => {
-          let posText = `Puesto ${currentRank}`;
-          if (r.isAbsent) {
-            posText = 'Artista o Grupo no se presentó';
-          } else {
-            if (currentRank === 1) posText = '1° Lugar (Oro - Podio)';
-            else if (currentRank === 2) posText = '2° Lugar (Plata - Podio)';
-            else if (currentRank === 3) posText = '3° Lugar (Bronce - Podio)';
-            else if (currentRank <= 10) posText = `${currentRank}° Lugar (Reconocimiento de Honor)`;
-            currentRank++;
-          }
+        const usesBibForRound = isBibNumberEnabled(activeCompetition, cat, mod);
 
-          rows.push([
+        summary.rankedResults.forEach((r) => {
+          const posText = getExportPositionLabel(r);
+
+          const judgeBreakdown =
+            r.judgeScores.length > 0
+              ? r.judgeScores
+                  .map((s) => {
+                    if (s.didNotShow) {
+                      return `${s.judgeName}: No se presentó (reporte individual de juez)`;
+                    }
+                    return `${s.judgeName}: ${formatScore(s.netScore)}${s.penalty > 0 ? ` (-${formatScore(s.penalty)} pts: ${s.penaltyReason || 'Falta'})` : ''}`;
+                  })
+                  .join(' | ')
+              : r.didNotShow
+              ? 'No se presentó oficialmente (0 pts)'
+              : 'Sin evaluaciones registradas';
+
+          const criteriaBaseAvg = r.judgeCount > 0 ? formatScore(r.totalAccumulated / r.judgeCount) : '0.00';
+
+          const rowData = [
             posText,
-            r.dancer.bibNumber,
+            ...(hasAnyBib ? [usesBibForRound ? (r.dancer.bibNumber || '') : ''] : []),
             r.dancer.name,
-            r.catName,
-            r.modName,
+            r.categoryName,
+            r.modalityName,
             r.dancer.studioOrCountry || 'Independiente',
             r.judgeCount.toString(),
-            formatScore(r.criteriaBaseAvg),
-            formatScore(r.penaltySum),
-            formatScore(r.finalNet),
-            formatScore(r.totalAccumulatedNet),
-            r.judgeBreakdown,
-          ]);
+            criteriaBaseAvg,
+            formatScore(r.totalPenalties),
+            formatScore(r.finalNetScore),
+            formatScore(r.totalAccumulated),
+            judgeBreakdown,
+          ];
+
+          rows.push(rowData);
         });
       });
     });
 
-    const escapeCsv = (str: string) => {
-      if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes(';')) {
-        return `"${str.replace(/"/g, '""')}"`;
-      }
-      return str;
-    };
-
-    // Use semicolon delimiter and UTF-8 BOM for full Excel/Sheets compatibility
-    const csvContent = '\uFEFF' + [
-      headers.map(escapeCsv).join(';'),
-      ...rows.map((row) => row.map(escapeCsv).join(';')),
-    ].join('\r\n');
+    const csvContent = buildCsvContent(headers, rows);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `Informe_Resultados_Finales_Danza_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', sanitizeFilename(`Informe_Resultados_Finales_Danza_${new Date().toISOString().slice(0, 10)}.csv`));
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -287,23 +480,13 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       ];
     });
 
-    const escapeCsv = (str: string) => {
-      if (str.includes(',') || str.includes('"') || str.includes('\n') || str.includes(';')) {
-        return `"${str.replace(/"/g, '""')}"`;
-      }
-      return str;
-    };
-
-    const csvContent = '\uFEFF' + [
-      headers.map(escapeCsv).join(';'),
-      ...rows.map((row) => row.map(escapeCsv).join(';')),
-    ].join('\r\n');
+    const csvContent = buildCsvContent(headers, rows);
 
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `Auditoria_Puntajes_Danza_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.setAttribute('download', sanitizeFilename(`Auditoria_Puntajes_Danza_${new Date().toISOString().slice(0, 10)}.csv`));
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -311,7 +494,8 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   };
 
   // Export all scores to master Excel
-  const handleExportMasterExcel = () => {
+  const handleExportMasterExcel = async () => {
+    const XLSX = await loadXLSX();
     const masterData = scores.map((s) => {
       const dancer = dancers.find((d) => d.id === s.dancerId);
       const cat = categories.find((c) => c.id === dancer?.categoryId);
@@ -335,7 +519,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     const worksheet = XLSX.utils.json_to_sheet(masterData);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Todas_Las_Calificaciones');
-    XLSX.writeFile(workbook, `Planilla_Maestra_Calificaciones_${new Date().toISOString().slice(0, 10)}.xlsx`);
+    XLSX.writeFile(workbook, sanitizeFilename(`Planilla_Maestra_Calificaciones_${new Date().toISOString().slice(0, 10)}.xlsx`));
   };
 
   // Restore JSON backup
@@ -363,7 +547,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   };
 
   return (
-    <div className="max-w-5xl w-full mx-auto px-3 sm:px-4 py-6 pb-24 max-w-full overflow-x-hidden">
+    <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 overflow-x-hidden">
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
         <div>
@@ -379,9 +563,21 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onOpenExportCenter && (
+            <button
+              type="button"
+              onClick={onOpenExportCenter}
+              className="px-3.5 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black flex items-center gap-1.5 shadow-md transition active:scale-95 min-h-[44px] focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
+              title="Abrir Centro Oficial de Exportación de Resultados"
+            >
+              <Download className="w-4 h-4" />
+              <span>Centro de Exportación</span>
+            </button>
+          )}
+
           <button
             onClick={handleExportFinalResultsCSV}
-            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 shadow-md transition active:scale-95"
+            className="px-3.5 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 shadow-md transition active:scale-95 min-h-[44px]"
             title="Exportar informe de resultados finales a CSV"
           >
             <Download className="w-4 h-4" />
@@ -390,7 +586,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
 
           <button
             onClick={handleExportMasterExcel}
-            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700 transition"
+            className="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-200 text-xs font-bold flex items-center gap-1.5 border border-slate-700 transition min-h-[44px]"
             title="Exportar planilla maestra a Excel"
           >
             <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
@@ -448,15 +644,168 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           <Database className="w-4 h-4" />
           <span>Base de Datos & Reseteos</span>
         </button>
+
+        <button
+          onClick={() => setSubTab('competition')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 ${
+            subTab === 'competition'
+              ? 'bg-purple-500 text-slate-950 font-black shadow-md'
+              : 'bg-slate-900 text-slate-400 hover:text-white'
+          }`}
+        >
+          <Sliders className="w-4 h-4" />
+          <span>Configuración de Competencia</span>
+        </button>
       </div>
 
       {/* Subtab: Judges credentials */}
       {subTab === 'judges' && (
         <div className="space-y-4">
           <div className="p-4 rounded-2xl bg-purple-950/20 border border-purple-500/30 text-xs text-purple-200">
-            Aquí puedes editar el nombre de cada juez, su nombre de usuario de inicio de sesión y su contraseña.
-            Cada uno de los 10 jueces debe tener su acceso independiente.
+            Aquí puedes registrar y editar las cuentas de los jueces de la competencia.
+            Cada juez debe tener su acceso independiente para calificar.
           </div>
+
+          {showCredentialsAlert && (
+            <div className="p-4 rounded-2xl bg-amber-500/10 border-2 border-amber-500/50 text-amber-200 space-y-2 shadow-lg">
+              <div className="flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <Key className="w-5 h-5 text-amber-400" />
+                  <span className="font-bold text-sm text-amber-300">
+                    Credenciales Iniciales Generadas (Mostrar una sola vez)
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCredentialsAlert(null)}
+                  className="p-1 rounded-lg bg-amber-500/20 hover:bg-amber-500/40 text-amber-300 text-xs"
+                  title="Cerrar aviso"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <p className="text-xs text-slate-300">
+                Esta clave solo se muestra en este momento y <strong className="text-amber-300">no se almacena en el cliente</strong> ni volverá a ser visible. Cópiala y entrégala al juez por un canal seguro.
+              </p>
+              <div className="flex flex-wrap items-center gap-4 p-3 bg-slate-950/80 rounded-xl border border-amber-500/30 font-mono text-sm">
+                <div>
+                  <span className="text-slate-400 text-xs mr-2">Usuario:</span>
+                  <span className="text-white font-bold">{showCredentialsAlert.username}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="text-slate-400 text-xs mr-2">Contraseña inicial:</span>
+                  <span className="text-amber-400 font-bold bg-amber-950/60 px-2 py-0.5 rounded border border-amber-500/40">
+                    {showCredentialsAlert.initialPassword}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleCopyCredentials}
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold text-xs transition"
+                  >
+                    {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    <span>{copied ? '¡Copiada!' : 'Copiar'}</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          <div className="flex items-center justify-between pt-1">
+            <h3 className="text-sm font-bold text-white flex items-center gap-2">
+              <Key className="w-4 h-4 text-purple-400" />
+              <span>Cuentas de Acceso y Jueces</span>
+            </h3>
+            <button
+              type="button"
+              onClick={() => {
+                setIsCreatingJudge(!isCreatingJudge);
+                setCreateError(null);
+                setNewJudgeIndex(users.filter((u) => u.role === 'judge').length + 1);
+              }}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 text-white font-bold text-xs shadow transition active:scale-95"
+            >
+              <UserPlus className="w-4 h-4" />
+              <span>{isCreatingJudge ? 'Cancelar' : '+ Registrar Cuenta de Juez'}</span>
+            </button>
+          </div>
+
+          {isCreatingJudge && (
+            <form onSubmit={handleCreateJudge} className="p-4 bg-slate-900 border border-purple-500/30 rounded-2xl space-y-3">
+              <h4 className="text-xs font-bold text-purple-300">Registrar Nuevo Juez</h4>
+              {createError && (
+                <div className="p-2.5 rounded-lg bg-rose-500/20 border border-rose-500/40 text-xs text-rose-300 flex items-center gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0" />
+                  <span>{createError}</span>
+                </div>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3">
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Nombre en Pantalla</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej. Juez Carlos Ruiz"
+                    value={newJudgeName}
+                    onChange={(e) => setNewJudgeName(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white focus:border-purple-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Usuario (Login)</label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="Ej. juez1"
+                    value={newJudgeUsername}
+                    onChange={(e) => setNewJudgeUsername(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white font-mono focus:border-purple-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">Número de Juez (#)</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={50}
+                    value={newJudgeIndex}
+                    onChange={(e) => setNewJudgeIndex(parseInt(e.target.value, 10) || 1)}
+                    className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white font-mono focus:border-purple-400"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] text-slate-400 mb-1">
+                    Contraseña Inicial <span className="text-slate-500">(opcional)</span>
+                  </label>
+                  <input
+                    type="password"
+                    placeholder="Vacío = Auto-generada segura"
+                    value={newJudgePassword}
+                    onChange={(e) => setNewJudgePassword(e.target.value)}
+                    className="w-full px-3 py-1.5 bg-slate-950 border border-slate-700 rounded-lg text-xs text-white font-mono focus:border-purple-400"
+                  />
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="text-[11px] text-slate-400">
+                  Si no indicas contraseña, se generará una clave aleatoria segura de un solo uso.
+                </span>
+                <button
+                  type="submit"
+                  disabled={isSubmittingUser}
+                  className="px-4 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-500 disabled:opacity-50 text-white font-bold text-xs flex items-center gap-1.5 transition"
+                >
+                  {isSubmittingUser ? (
+                    <span>Creando...</span>
+                  ) : (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Guardar Juez</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            </form>
+          )}
 
           <div className="overflow-x-auto border border-slate-800 rounded-2xl bg-slate-900">
             <table className="w-full text-left text-xs">
@@ -509,13 +858,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                       <td className="p-3 font-mono text-amber-400">
                         {isEditing ? (
                           <input
-                            type="text"
+                            type="password"
                             value={editUserPassword}
                             onChange={(e) => setEditUserPassword(e.target.value)}
+                            placeholder="Nueva clave"
                             className="px-2.5 py-1 bg-slate-950 border border-purple-400 rounded-lg text-xs text-amber-300 font-mono"
                           />
                         ) : (
-                          u.password || '••••••'
+                          <span className="text-slate-500 font-mono text-xs">••••••</span>
                         )}
                       </td>
 
@@ -803,6 +1153,124 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 <Trash2 className="w-4 h-4" />
                 <span>Restablecimiento Total de Fábrica</span>
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Subtab: Competition settings & rules */}
+      {subTab === 'competition' && (
+        <div className="space-y-6">
+          <div className="p-6 rounded-3xl bg-slate-900 border border-slate-800">
+            <div className="flex items-center gap-3 mb-4">
+              <Sliders className="w-5 h-5 text-purple-400" />
+              <div>
+                <h2 className="text-lg font-bold text-white">
+                  Configuración de Competencia y Escala Oficial (Superadmin)
+                </h2>
+                <p className="text-xs text-slate-400">
+                  Ajusta la configuración global de puntuaciones y límites del torneo.
+                </p>
+              </div>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-purple-500/10 border border-purple-500/20 text-xs text-purple-200 mb-6">
+              <strong>Prioridad reglamentaria:</strong> Modalidad &rarr; Categoría &rarr; Competencia &rarr; 5.00 por defecto.
+              Los jueces del panel tienen estrictamente restringido registrar notas inferiores al mínimo efectivo resultante.
+            </div>
+
+            <div className="space-y-4 max-w-xl">
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Nombre del Torneo / Competencia
+                </label>
+                <input
+                  type="text"
+                  value={compNameInput}
+                  onChange={(e) => setCompNameInput(e.target.value)}
+                  placeholder="Ej: Salsa Open Championship"
+                  className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white focus:border-purple-400 focus:outline-hidden"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                <div>
+                  <label className="text-xs font-bold text-slate-300 block mb-1">
+                    Nota Mínima General (ej. 5.00 o 6.00)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={minScoreInput}
+                    onChange={(e) => setMinScoreInput(e.target.value)}
+                    placeholder="5.00"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-purple-400 focus:outline-hidden"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    Escala mínima obligatoria aplicada en la validación y cálculo de podio.
+                  </span>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-300 block mb-1">
+                    Nota Máxima General (ej. 10.00)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={maxScoreInput}
+                    onChange={(e) => setMaxScoreInput(e.target.value)}
+                    placeholder="10.00"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-purple-400 focus:outline-hidden"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    Límite máximo general por criterio.
+                  </span>
+                </div>
+
+                <div>
+                  <label className="text-xs font-bold text-slate-300 block mb-1">
+                    Penalización Máxima (ej. 3.00)
+                  </label>
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={maxPenaltyInput}
+                    onChange={(e) => setMaxPenaltyInput(e.target.value)}
+                    placeholder="3.00 (predeterminado)"
+                    className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-purple-400 focus:outline-hidden"
+                  />
+                  <span className="text-[10px] text-slate-500 mt-1 block">
+                    Límite de deducción. Vacío hereda el valor por defecto (3.00).
+                  </span>
+                </div>
+              </div>
+
+              {compSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                  <Check className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span>Configuración de competencia guardada exitosamente.</span>
+                </div>
+              )}
+
+              {compError && (
+                <div className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                  <X className="w-4 h-4 text-rose-400 shrink-0" />
+                  <span>{compError}</span>
+                </div>
+              )}
+
+              {onUpdateCompetition && (
+                <button
+                  type="button"
+                  onClick={handleSaveCompetition}
+                  disabled={isSavingComp}
+                  className="px-6 py-2.5 rounded-xl bg-purple-500 hover:bg-purple-400 text-slate-950 font-bold text-xs transition active:scale-95 disabled:opacity-50 flex items-center gap-2"
+                >
+                  <Sliders className="w-4 h-4" />
+                  <span>{isSavingComp ? 'Guardando...' : 'Guardar Configuración'}</span>
+                </button>
+              )}
             </div>
           </div>
         </div>

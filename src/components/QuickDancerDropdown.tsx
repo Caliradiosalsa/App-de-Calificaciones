@@ -1,5 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
-import { Dancer, ScoreSubmission } from '../types/scoring';
+import { Dancer, ScoreSubmission, isDancerOfficiallyAbsent } from '../types/scoring';
 import { formatScore } from '../utils/numberParser';
 import {
   ChevronDown,
@@ -63,7 +63,7 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
       const score = existingScores.find(
         (s) => s.dancerId === d.id && s.judgeId === currentUserId
       );
-      const isAbsent = d.didNotShow || score?.didNotShow;
+      const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
       const isScored = !isAbsent && score !== undefined;
       const isPending = !isScored && !isAbsent;
 

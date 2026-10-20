@@ -1,5 +1,82 @@
 @import "tailwindcss";
 
+/* ==========================================================================
+   DANZAJUEZ DESIGN SYSTEM TOKENS (Professional Competition UX)
+   Base variables for surfaces, brand colors, typography and White Label ready
+   ========================================================================== */
+
+:root {
+  /* Surface & Background tokens */
+  --color-background: #020617;        /* slate-950: deep canvas */
+  --color-surface: #0f172a;           /* slate-900: cards, panels, modals */
+  --color-surface-elevated: #1e293b;  /* slate-800: controls, active rows, tables */
+  --color-surface-hover: #162032;     /* slate-850: hover states */
+  --color-surface-active: #243247;    /* slate-750: active/pressed states */
+
+  /* Brand / Primary / Accent (DanzaJuez Gold / Amber) */
+  --color-primary: #fbbf24;           /* amber-400: main brand & primary actions */
+  --color-secondary: #f59e0b;         /* amber-500: hover / active brand accent */
+  --color-accent: #fcd34d;            /* amber-300: highlights, active borders */
+  --color-primary-subtle: rgba(245, 158, 11, 0.12); /* subtle tint for active cards */
+  --color-primary-contrast: #020617;  /* High-contrast dark text on gold button */
+
+  /* Semantic Feedback states */
+  --color-success: #34d399;           /* emerald-400: success, confirmed, approved */
+  --color-success-bg: #022c22;        /* emerald-950 */
+  --color-warning: #fbbf24;           /* amber-400: deductions, provisional alerts */
+  --color-warning-bg: #451a03;        /* amber-950 */
+  --color-error: #fb7185;             /* rose-400: rejects, errors, unapproved */
+  --color-error-bg: #4c0519;          /* rose-950 */
+  --color-info: #38bdf8;              /* sky-400: review requests, informational */
+  --color-info-bg: #082f49;           /* sky-950 */
+
+  /* Content / Typography tokens */
+  --color-text: #f8fafc;              /* slate-50: primary high-contrast headings & numbers */
+  --color-text-secondary: #cbd5e1;    /* slate-300: body text, secondary info */
+  --color-text-muted: #94a3b8;        /* slate-400: labels, captions, metadata */
+  --color-text-dim: #64748b;          /* slate-500: disabled, timestamps */
+
+  /* Border tokens */
+  --color-border: #1e293b;            /* slate-800: standard card/divider border */
+  --color-border-subtle: #1e293b;     /* subtle divider */
+  --color-border-strong: #334155;     /* slate-700: interactive input/button border */
+  --color-border-focus: #fbbf24;      /* amber-400: keyboard focus ring */
+
+  /* Layout, Radius & Touch metrics */
+  --touch-target-min: 44px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-xl: 20px;
+}
+
+/* ==========================================================================
+   TAILWIND CSS v4 @theme MAPPING
+   ========================================================================== */
+@theme {
+  /* Fix uncompiled slate-850 and slate-750 classes across existing code */
+  --color-slate-850: var(--color-surface-hover);
+  --color-slate-750: var(--color-surface-active);
+
+  /* Semantic utilities */
+  --color-surface-canvas: var(--color-background);
+  --color-surface-card: var(--color-surface);
+  --color-surface-panel: var(--color-surface-elevated);
+
+  --color-brand-primary: var(--color-primary);
+  --color-brand-secondary: var(--color-secondary);
+  --color-brand-accent: var(--color-accent);
+  --color-brand-contrast: var(--color-primary-contrast);
+
+  --color-content-primary: var(--color-text);
+  --color-content-secondary: var(--color-text-secondary);
+  --color-content-muted: var(--color-text-muted);
+
+  /* Micro-typography */
+  --font-size-2xs: 10px;
+  --font-size-xs-compact: 11px;
+}
+
 @layer base {
   html, body, #root {
     max-width: 100vw;
@@ -7,9 +84,48 @@
     margin: 0;
     padding: 0;
     box-sizing: border-box;
+    background-color: var(--color-background);
+    color: var(--color-text);
   }
 
   *, ::before, ::after {
     box-sizing: border-box;
   }
 }
+
+/* ==========================================================================
+   OFFICIAL PRINT & PDF STYLING (UX-006)
+   Clean white-background printing for official scoresheets and certificate acts
+   ========================================================================== */
+@media print {
+  header, nav, aside, .no-print, button, [role="navigation"], [aria-live="polite"].sr-only {
+    display: none !important;
+  }
+
+  body, html, #root {
+    background: #ffffff !important;
+    color: #0f172a !important;
+    overflow: visible !important;
+    font-size: 11pt !important;
+  }
+
+  tr {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+
+  thead {
+    display: table-header-group;
+  }
+
+  table {
+    border-collapse: collapse !important;
+    width: 100% !important;
+  }
+
+  th, td {
+    border-color: #cbd5e1 !important;
+    color: #0f172a !important;
+  }
+}
+

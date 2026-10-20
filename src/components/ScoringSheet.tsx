@@ -7,14 +7,25 @@ import {
   Category,
   Modality,
   JudgeActivePresence,
+  CompetitionSettings,
+  getEffectiveMinScore,
+  getEffectiveMaxScore,
+  getEffectiveMaxPenalty,
+  isDancerOfficiallyAbsent,
+  isBibNumberEnabled,
+  ScoreReviewRequest,
 } from '../types/scoring';
 import {
   parseFlexibleDecimal,
+  parsePenaltyDecimal,
   formatScore,
   validateScore,
   validatePenalty,
+  deriveDefaultCriterionScore,
+  roundToPrecision,
   MIN_SCORE,
   MAX_SCORE,
+  MIN_PENALTY,
 } from '../utils/numberParser';
 import {
   AlertTriangle,
@@ -38,18 +49,25 @@ import {
   FileText,
   CheckCheck,
   ShieldAlert,
+  Clock,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { loadXLSX } from '../utils/importer';
+import { api, ScoreConflictError, type ScoreConflictPayload } from '../services/api';
+import { ScoreConflictDialog } from './ScoreConflictDialog';
 import { QuickDancerDropdown } from './QuickDancerDropdown';
+import { sanitizeFilename } from '../utils/exportFormatter';
 
 interface ScoringSheetProps {
   category: Category;
   modality: Modality;
+  competition?: CompetitionSettings;
   dancers: Dancer[];
   criteria: Criterion[];
   currentUser: User;
   existingScores: ScoreSubmission[];
+  scoreReviewRequests?: ScoreReviewRequest[];
   judgeActiveDancers?: Record<string, JudgeActivePresence>;
+  isDurableStorage?: boolean;
   onSetActiveDancer?: (dancerId: string, dancerName: string) => Promise<void>;
   onSubmitScore: (submission: {
     dancerId: string;
@@ -61,20 +79,42 @@ interface ScoringSheetProps {
     totalCriteria: number;
     finalScore: number;
     didNotShow?: boolean;
+    expectedRevision?: number;
+    resolvesConflict?: boolean;
   }) => Promise<void>;
   onMarkAbsent?: (dancerId: string) => Promise<void>;
   onGoToPodium: () => void;
   onBackToCategories: () => void;
 }
 
+export interface QuickIncrementOption {
+  label: string;
+  val: number;
+}
+
+export const CRITERION_QUICK_INCREMENTS: readonly QuickIncrementOption[] = [
+  { label: '+0.05', val: 0.05 },
+  { label: '+0.10', val: 0.1 },
+  { label: '+0.20', val: 0.2 },
+  { label: '+0.25', val: 0.25 },
+  { label: '+0.30', val: 0.3 },
+  { label: '+0.40', val: 0.4 },
+  { label: '+0.50', val: 0.5 },
+  { label: '+0.60', val: 0.6 },
+  { label: '+0.75', val: 0.75 },
+];
+
 export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   category,
   modality,
+  competition,
   dancers,
   criteria,
   currentUser,
   existingScores,
+  scoreReviewRequests = [],
   judgeActiveDancers,
+  isDurableStorage = true,
   onSetActiveDancer,
   onSubmitScore,
   onMarkAbsent,
@@ -83,8 +123,13 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 }) => {
   const activeCriteria = useMemo(() => criteria.filter((c) => c.active), [criteria]);
 
-  // Dorsal visibility toggle (Default to false for Salsa competitions)
-  const [showDorsal, setShowDorsal] = useState<boolean>(() => {
+  const isBibAllowed = useMemo(() => {
+    return isBibNumberEnabled(competition, category, modality);
+  }, [competition, category, modality]);
+
+  // Dorsal visibility toggle: si la regla oficial de la competencia desactiva el dorsal (ej. Modo Salsa),
+  // se fuerza a false. Si está permitido, se respeta la preferencia local del juez.
+  const [showDorsalPreference, setShowDorsalPreference] = useState<boolean>(() => {
     if (typeof window !== 'undefined') {
       const saved = localStorage.getItem('danza_show_dorsal');
       return saved !== null ? saved === 'true' : false;
@@ -92,8 +137,11 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     return false;
   });
 
+  const showDorsal = isBibAllowed && showDorsalPreference;
+
   const toggleDorsal = () => {
-    setShowDorsal((prev) => {
+    if (!isBibAllowed) return;
+    setShowDorsalPreference((prev) => {
       const next = !prev;
       if (typeof window !== 'undefined') {
         localStorage.setItem('danza_show_dorsal', String(next));
@@ -121,8 +169,66 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const [showSummaryModal, setShowSummaryModal] = useState(false);
   const [showDancerPicker, setShowDancerPicker] = useState(false);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  // Conflicto de concurrencia (HTTP 409). El servidor entrega ambas versiones; el juez
+  // decide. No hay opción por defecto.
+  const [scoreConflict, setScoreConflict] = useState<ScoreConflictPayload | null>(null);
+  const [isResolvingConflict, setIsResolvingConflict] = useState(false);
   const [showSuccessToast, setShowSuccessToast] = useState(false);
+  // Aviso no bloqueante para cuando la acción se completó a medias: el servidor no
+  // respondió y no se puede afirmar nada sobre lo que hay guardado.
+  const [syncWarning, setSyncWarning] = useState<string | null>(null);
   const [absentNotification, setAbsentNotification] = useState<string | null>(null);
+
+  // Solicitud de revisión de calificación (Juez solicita intervención de Admin)
+  const [showReviewModal, setShowReviewModal] = useState(false);
+  const [reviewTargetScore, setReviewTargetScore] = useState<ScoreSubmission | null>(null);
+  const [reviewTargetDancer, setReviewTargetDancer] = useState<Dancer | null>(null);
+  const [reviewReason, setReviewReason] = useState<string>('');
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
+  const [reviewError, setReviewError] = useState<string | null>(null);
+  const [reviewSuccessToast, setReviewSuccessToast] = useState<string | null>(null);
+
+  const handleOpenReviewModal = (row: { dancer: Dancer; score?: ScoreSubmission | null; turnIndex?: number }) => {
+    if (!row.score) return;
+    setReviewTargetScore(row.score);
+    setReviewTargetDancer(row.dancer);
+    setReviewReason('');
+    setReviewError(null);
+    setShowReviewModal(true);
+  };
+
+  const handleSubmitReviewRequest = async () => {
+    if (!reviewTargetScore || !reviewTargetDancer) return;
+    const trimmed = reviewReason.trim();
+    if (!trimmed) {
+      setReviewError('El motivo de la solicitud es obligatorio y no puede estar vacío.');
+      return;
+    }
+
+    setIsSubmittingReview(true);
+    setReviewError(null);
+
+    try {
+      const result = await api.createScoreReviewRequest({
+        scoreId: reviewTargetScore.id,
+        reason: trimmed,
+      });
+
+      if (result.success) {
+        setShowReviewModal(false);
+        setReviewReason('');
+        setReviewSuccessToast('Solicitud de revisión enviada a la mesa de control con éxito.');
+        setTimeout(() => setReviewSuccessToast(null), 3500);
+      } else {
+        setReviewError(result.error || 'Error al enviar la solicitud de revisión.');
+      }
+    } catch (err: any) {
+      setReviewError(err?.message || 'Error de conexión al enviar la solicitud.');
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
 
   // Search & Filter in Dancer Picker
   const [dancerSearch, setDancerSearch] = useState('');
@@ -184,32 +290,52 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     conflictingJudges: { judgeName: string; didNotShow?: boolean; score?: number; activeDancerName?: string }[];
   } | null>(null);
 
-  // Load existing score or default to 8.00 ONLY when switching dancers
+  // Configurable minimum and maximum scores for this round respecting competition hierarchy
+  const minScore = useMemo(() => {
+    return getEffectiveMinScore(competition, category, modality);
+  }, [competition, category, modality]);
+
+  const maxScore = useMemo(() => {
+    return getEffectiveMaxScore(competition, category, modality);
+  }, [competition, category, modality]);
+
+  const effectiveMaxPenalty = useMemo(() => {
+    return getEffectiveMaxPenalty(competition, category, modality);
+  }, [competition, category, modality]);
+
+  const defaultScore = useMemo(() => {
+    return deriveDefaultCriterionScore(minScore, maxScore);
+  }, [minScore, maxScore]);
+
+  /**
+   * Vuelca una nota en los campos del formulario.
+   *
+   * Se usa al cambiar de participante y también cuando el juez resuelve un conflicto
+   * Adoptando la versión del servidor: en ese segundo caso el participante NO cambia, así
+   * que el efecto de carga no se dispara y sin esto los campos seguirían mostrando la
+   * nota que se descartó.
+   */
+  const applyScoreToForm = (score: ScoreSubmission | null | undefined) => {
+    const initialMap: Record<string, string> = {};
+    const defaultStr = formatScore(defaultScore);
+    activeCriteria.forEach((c) => {
+      const val = score?.criteriaScores?.[c.id];
+      // Sin nota cargada se propone la nota por defecto derivada de la escala como línea base rápida.
+      initialMap[c.id] = val !== undefined ? formatScore(val) : defaultStr;
+    });
+    setRawScores(initialMap);
+    setRawPenalty(score && score.penalty > 0 ? formatScore(score.penalty) : '');
+    setPenaltyReason(score?.penaltyReason || '');
+    setActiveReasonPreset('');
+  };
+
+  // Load existing score or default to scale-derived value ONLY when switching dancers
   useEffect(() => {
     if (!currentDancer) return;
 
     if (currentDancer.id !== lastLoadedDancerIdRef.current) {
       lastLoadedDancerIdRef.current = currentDancer.id;
-      if (existingScoreForDancer) {
-        const initialMap: Record<string, string> = {};
-        activeCriteria.forEach((c) => {
-          const val = existingScoreForDancer.criteriaScores[c.id];
-          initialMap[c.id] = val !== undefined ? formatScore(val) : '8.00';
-        });
-        setRawScores(initialMap);
-        setRawPenalty(existingScoreForDancer.penalty > 0 ? formatScore(existingScoreForDancer.penalty) : '');
-        setPenaltyReason(existingScoreForDancer.penaltyReason || '');
-      } else {
-        // Default to 8.00 for quick baseline
-        const defaultMap: Record<string, string> = {};
-        activeCriteria.forEach((c) => {
-          defaultMap[c.id] = '8.00';
-        });
-        setRawScores(defaultMap);
-        setRawPenalty('');
-        setPenaltyReason('');
-      }
-      setActiveReasonPreset('');
+      applyScoreToForm(existingScoreForDancer);
     }
   }, [currentDancer?.id]); // Strictly isolated to current dancer ID change so background polls NEVER revert edits!
 
@@ -221,7 +347,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     activeCriteria.forEach((c) => {
       const str = rawScores[c.id] ?? '';
       const parsed = parseFlexibleDecimal(str);
-      const validation = validateScore(parsed);
+      const validation = validateScore(parsed, minScore, maxScore);
 
       if (!validation.valid && str.trim().length > 0) {
         errorsMap[c.id] = validation.error || 'Inválido';
@@ -230,21 +356,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     });
 
     return { scoresMap, errorsMap };
-  }, [activeCriteria, rawScores]);
-
-  // Parse numerical penalty
-  const parsedPenalty = useMemo(() => {
-    if (rawPenalty.trim() === '') {
-      return { val: 0, valid: true, error: null };
-    }
-    const parsed = parseFlexibleDecimal(rawPenalty);
-    const validation = validatePenalty(parsed);
-    return {
-      val: parsed ?? 0,
-      valid: validation.valid,
-      error: validation.error,
-    };
-  }, [rawPenalty]);
+  }, [activeCriteria, rawScores, minScore, maxScore]);
 
   // Calculate sum and average of active criteria
   const { totalCriteriaSum, criteriaAverage } = useMemo(() => {
@@ -259,29 +371,80 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     };
   }, [activeCriteria, parsedScores.scoresMap]);
 
-  // Net final score strictly limited to the official range [5.00, 10.00]
+  // Parse numerical penalty and validate against minimum score
+  const parsedPenalty = useMemo(() => {
+    if (rawPenalty.trim() === '') {
+      return { val: 0, valid: true, error: null };
+    }
+    const parsed = parsePenaltyDecimal(rawPenalty);
+    if (parsed.error || parsed.value === null) {
+      return {
+        val: 0,
+        valid: false,
+        error: parsed.error || 'Penalización inválida',
+      };
+    }
+
+    const val = parsed.value;
+    const validation = validatePenalty(val, effectiveMaxPenalty);
+    if (!validation.valid) {
+      return {
+        val,
+        valid: false,
+        error: validation.error || 'Penalización inválida',
+      };
+    }
+
+    // Si restar la penalización deja la nota por debajo del mínimo, se rechaza
+    // Una nota neta exactamente igual al mínimo sí es válida
+    if (val > 0 && criteriaAverage > 0) {
+      const net = Math.round((criteriaAverage - val) * 100) / 100;
+      if (net < minScore) {
+        return {
+          val,
+          valid: false,
+          error: `La penalización (${val.toFixed(2)}) reduce la nota a ${net.toFixed(2)}, por debajo del mínimo permitido (${minScore.toFixed(2)}). Penalización rechazada.`,
+        };
+      }
+    }
+
+    return {
+      val,
+      valid: true,
+      error: null,
+    };
+  }, [rawPenalty, criteriaAverage, minScore, effectiveMaxPenalty]);
+
+  // Net final score strictly based on criteriaAverage - penalty (not artificially elevated)
   const finalNetScore = useMemo(() => {
     const penaltyVal = parsedPenalty.valid ? parsedPenalty.val : 0;
-    const net = criteriaAverage - penaltyVal;
-    // Bounded strictly between MIN_SCORE (5.00) and MAX_SCORE (10.00)
-    return Math.min(MAX_SCORE, Math.max(MIN_SCORE, Math.round(net * 100) / 100));
+    const net = Math.round((criteriaAverage - penaltyVal) * 100) / 100;
+    return net;
   }, [criteriaAverage, parsedPenalty]);
 
   // Form validity check
   const isFormValid = useMemo(() => {
     for (const c of activeCriteria) {
       const val = parsedScores.scoresMap[c.id];
-      if (val === undefined || val < MIN_SCORE || val > MAX_SCORE) {
+      if (val === undefined || val < minScore || val > maxScore) {
         return false;
       }
     }
-    return parsedPenalty.valid;
-  }, [activeCriteria, parsedScores.scoresMap, parsedPenalty.valid]);
+    if (!parsedPenalty.valid) {
+      return false;
+    }
+    const penaltyVal = parsedPenalty.val;
+    const net = Math.round((criteriaAverage - penaltyVal) * 100) / 100;
+    if (penaltyVal > 0 && net < minScore) {
+      return false;
+    }
+    return true;
+  }, [activeCriteria, parsedScores.scoresMap, parsedPenalty, criteriaAverage, minScore, maxScore]);
 
   // Helper to adjust score by a delta (e.g. +0.1, -0.1, +0.5, -0.5, +1.0, -1.0)
   const adjustScore = (criterionId: string, delta: number) => {
-    const current = parseFlexibleDecimal(rawScores[criterionId] ?? '8.00') ?? 8.0;
-    const adjusted = Math.min(MAX_SCORE, Math.max(MIN_SCORE, current + delta));
+    const current = parseFlexibleDecimal(rawScores[criterionId] ?? minScore.toFixed(2)) ?? minScore;
+    const adjusted = Math.min(maxScore, Math.max(minScore, current + delta));
     setRawScores((prev) => ({
       ...prev,
       [criterionId]: formatScore(Math.round(adjusted * 100) / 100),
@@ -290,8 +453,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
   // Helper to adjust penalty incrementally (+0.1, -0.1, +0.5, -0.5, +1.0, -1.0)
   const adjustPenalty = (delta: number) => {
-    const current = parseFlexibleDecimal(rawPenalty) ?? 0;
-    const next = Math.max(0, Math.min(3.0, Math.round((current + delta) * 100) / 100));
+    const parsed = parsePenaltyDecimal(rawPenalty);
+    const current = (parsed.value !== null && !parsed.error) ? parsed.value : 0;
+    const next = Math.max(0, Math.min(effectiveMaxPenalty, Math.round((current + delta) * 100) / 100));
     setRawPenalty(next === 0 ? '' : formatScore(next));
     if (next === 0) {
       setPenaltyReason('');
@@ -324,6 +488,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const handleConfirmSubmit = async () => {
     if (!currentDancer || !isFormValid) return;
     setIsSubmitting(true);
+    setSubmitError(null);
     try {
       await onSubmitScore({
         dancerId: currentDancer.id,
@@ -343,8 +508,101 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
       // Open popup with the NEXT 5 dancers as requested!
       setShowUpcomingModal(true);
+    } catch (err: any) {
+      if (err instanceof ScoreConflictError) {
+        // Conflicto de concurrencia: se abre el comparativo. No se pierde la nota del juez.
+        setScoreConflict(err.conflict);
+        setShowConfirmModal(false);
+        setSubmitError(null);
+      } else {
+        setSubmitError(err?.message || 'Error al guardar la calificación');
+      }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  /**
+   * El juez descarta su versión y adopta la que ya está en el servidor.
+   *
+   * No basta con recargar el estado: la nota rechazada sigue en la cola local marcada como
+   * `failed_terminal` y, sin retirarla, el siguiente sondeo volvería a ponerla por encima de
+   * la versión vigente (por ejemplo, una corrección de la mesa de control). Por eso la
+   * operación retira el ítem rechazado y recarga en un solo paso, y solo entonces vuelca en
+   * los campos lo que el servidor tiene.
+   */
+  const handleKeepServerVersion = async () => {
+    setIsResolvingConflict(true);
+    try {
+      const targetDancerId = scoreConflict?.dancerId || currentDancer?.id;
+      if (!targetDancerId) return;
+
+      await api.discardRejectedScore(targetDancerId, currentUser.id);
+
+      const serverScore =
+        api
+          .getState()
+          .scores.find((s) => s.dancerId === targetDancerId && s.judgeId === currentUser.id) || null;
+
+      // Los campos se rellenan con lo que responde el servidor, no con lo que había
+      // escrito el juez: es justamente eso lo que se acaba de descartar.
+      applyScoreToForm(serverScore);
+
+      setScoreConflict(null);
+      setSubmitError(null);
+
+      if (serverScore || api.isServerReachable()) {
+        setShowSuccessToast(true);
+        setTimeout(() => setShowSuccessToast(false), 2000);
+      } else {
+        // No se anuncia éxito si no hubo respuesta: los campos vacíos NO son la versión
+        // del servidor, son la ausencia de respuesta. Decir lo contrario haría creer al
+        // juez que este participante está sin calificar.
+        setSyncWarning(
+          'Se descartó tu nota, pero no se pudo consultar al servidor. Vuelve a conectarte para ver la versión vigente.'
+        );
+        setTimeout(() => setSyncWarning(null), 9000);
+      }
+    } catch {
+      setSubmitError('No se pudo recargar el estado del servidor. Revise la conexión.');
+    } finally {
+      setIsResolvingConflict(false);
+    }
+  };
+
+  /**
+   * El juez decide que su nota prevalece. Se reenvía con la revisión ACTUAL del servidor
+   * (no con la obsoleta), de modo que esta vez el servidor la acepte y registre quién
+   * resolvió el conflicto.
+   */
+  const handleOverwriteWithMine = async () => {
+    if (!scoreConflict || !currentDancer) return;
+    setIsResolvingConflict(true);
+    try {
+      await onSubmitScore({
+        dancerId: currentDancer.id,
+        judgeId: currentUser.id,
+        judgeName: currentUser.name,
+        criteriaScores: parsedScores.scoresMap,
+        penalty: parsedPenalty.valid ? parsedPenalty.val : 0,
+        penaltyReason: penaltyReason.trim() || undefined,
+        totalCriteria: criteriaAverage,
+        finalScore: finalNetScore,
+        didNotShow: false,
+        expectedRevision: scoreConflict.currentRevision,
+        // Marca explicita: el servidor no puede deducir que esto resuelve un 409,
+        // porque un guardado normal posterior al primero lleva el mismo expectedRevision.
+        resolvesConflict: true,
+      });
+      setScoreConflict(null);
+      setSubmitError(null);
+      setShowSuccessToast(true);
+      setTimeout(() => setShowSuccessToast(false), 2500);
+    } catch (err: any) {
+      setScoreConflict(null);
+      setSubmitError(err?.message || 'No se pudo resolver el conflicto.');
+    } finally {
+      setIsResolvingConflict(false);
     }
   };
 
@@ -353,28 +611,33 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     const targetDancer = dancers.find((d) => d.id === dancerId);
     if (!targetDancer) return;
 
-    if (onMarkAbsent) {
-      await onMarkAbsent(dancerId);
-    } else {
-      const zeroScores: Record<string, number> = {};
-      activeCriteria.forEach((c) => {
-        zeroScores[c.id] = 0;
-      });
-      await onSubmitScore({
-        dancerId,
-        judgeId: currentUser.id,
-        judgeName: currentUser.name,
-        criteriaScores: zeroScores,
-        penalty: 0,
-        penaltyReason: 'Artista o Grupo no se presentó',
-        totalCriteria: 0,
-        finalScore: 0,
-        didNotShow: true,
-      });
-    }
+    try {
+      if (onMarkAbsent) {
+        await onMarkAbsent(dancerId);
+      } else {
+        const zeroScores: Record<string, number> = {};
+        activeCriteria.forEach((c) => {
+          zeroScores[c.id] = 0;
+        });
+        await onSubmitScore({
+          dancerId,
+          judgeId: currentUser.id,
+          judgeName: currentUser.name,
+          criteriaScores: zeroScores,
+          penalty: 0,
+          penaltyReason: 'Artista o Grupo no se presentó',
+          totalCriteria: 0,
+          finalScore: 0,
+          didNotShow: true,
+        });
+      }
 
-    setAbsentNotification(`"${targetDancer.name}" marcado como "No se presentó" (0.00 pts).`);
-    setTimeout(() => setAbsentNotification(null), 3500);
+      setAbsentNotification(`"${targetDancer.name}" marcado como "No se presentó" (0.00 pts).`);
+      setTimeout(() => setAbsentNotification(null), 3500);
+    } catch (err: any) {
+      setAbsentNotification(`Error al reportar inasistencia: ${err?.message || 'Rechazo del servidor'}`);
+      setTimeout(() => setAbsentNotification(null), 5000);
+    }
   };
 
   // Safe handler for marking absent that checks for conflicts with other judges & compares active presence
@@ -587,7 +850,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const totalScoredByJudge = dancers.filter((d) => scoredDancerIds.has(d.id)).length;
   const totalAbsentByJudge = dancers.filter((d) => {
     const s = existingScores.find((score) => score.dancerId === d.id && score.judgeId === currentUser.id);
-    return d.didNotShow || s?.didNotShow;
+    return isDancerOfficiallyAbsent(d) || Boolean(s?.didNotShow);
   }).length;
 
   // Filtered dancers for the quick selector
@@ -598,7 +861,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
       (d) =>
         d.name.toLowerCase().includes(q) ||
         (d.studioOrCountry && d.studioOrCountry.toLowerCase().includes(q)) ||
-        d.bibNumber.includes(q)
+        (Boolean(d.bibNumber) && d.bibNumber!.includes(q))
     );
   }, [dancers, dancerSearch]);
 
@@ -609,7 +872,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
         const score = existingScores.find(
           (s) => s.dancerId === d.id && s.judgeId === currentUser.id
         );
-        const isAbsent = d.didNotShow || score?.didNotShow;
+        const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
         const isScored = !isAbsent && score !== undefined;
         return {
           dancer: d,
@@ -636,12 +899,12 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   }, [dancers, existingScores, currentUser.id, summaryFilter, summarySearch]);
 
   // Export judge summary to Excel
-  const exportJudgeSummaryToExcel = () => {
+  const exportJudgeSummaryToExcel = async () => {
     const rows = dancers.map((d, idx) => {
       const score = existingScores.find(
         (s) => s.dancerId === d.id && s.judgeId === currentUser.id
       );
-      const isAbsent = d.didNotShow || score?.didNotShow;
+      const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
 
       const rowData: Record<string, any> = {
         'Turno': idx + 1,
@@ -671,12 +934,15 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
       return rowData;
     });
 
+    const XLSX = await loadXLSX();
     const ws = XLSX.utils.json_to_sheet(rows);
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'Resumen Juez');
     XLSX.writeFile(
       wb,
-      `Resumen_Juez_${currentUser.name.replace(/\s+/g, '_')}_${category.name}_${modality.name}.xlsx`
+      sanitizeFilename(
+        `Resumen_Juez_${currentUser.name.replace(/\s+/g, '_')}_${category.name}_${modality.name}.xlsx`
+      )
     );
   };
 
@@ -698,7 +964,16 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const nextDancer = selectedDancerIndex < dancers.length - 1 ? dancers[selectedDancerIndex + 1] : null;
 
   return (
-    <div className="max-w-4xl w-full mx-auto px-2 sm:px-4 py-4 pb-44 max-w-full overflow-x-hidden">
+    <div className="max-w-5xl w-full mx-auto px-3 sm:px-6 py-4 pb-44 overflow-x-hidden">
+      {!isDurableStorage && (
+        <div className="mb-3 p-3 rounded-2xl bg-amber-950/80 border-2 border-amber-600/70 text-amber-200 text-xs flex items-center gap-2.5 shadow-lg">
+          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
+          <div>
+            <strong className="font-bold">Almacenamiento no duradero (memoria):</strong> No se guardarán calificaciones sin conexión si se recarga la página o se cierra el navegador. Se requiere IndexedDB para persistencia segura.
+          </div>
+        </div>
+      )}
+
       {/* Top Navigation & Round Info Bar - Fully Responsive Stacked on Mobile, Single Row on Desktop */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-2.5 mb-4 text-xs bg-slate-900/60 border border-slate-800/80 rounded-2xl p-2.5 sm:p-3">
         {/* Row 1: Breadcrumb Navigation & Category Name */}
@@ -821,12 +1096,33 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               <div className="flex items-center justify-center w-full mt-1">
                 <span
                   className={`px-4 py-1.5 rounded-full font-bold flex items-center justify-center gap-2 text-xs shadow-md mx-auto ${
-                    existingScoreForDancer.didNotShow
+                    existingScoreForDancer.syncStatus === 'failed_terminal'
+                      ? 'bg-rose-950/90 text-rose-300 border-2 border-rose-700/80 shadow-rose-950/50'
+                      : !existingScoreForDancer.confirmed
+                      ? 'bg-amber-950/90 text-amber-300 border-2 border-amber-700/80'
+                      : existingScoreForDancer.didNotShow
                       ? 'bg-rose-950/90 text-rose-300 border-2 border-rose-700/80 shadow-rose-950/50'
                       : 'bg-emerald-950/90 text-emerald-300 border-2 border-emerald-700/80'
                   }`}
                 >
-                  {existingScoreForDancer.didNotShow ? (
+                  {existingScoreForDancer.syncStatus === 'failed_terminal' ? (
+                    <>
+                      <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0" />
+                      <span>Rechazado por el servidor: {existingScoreForDancer.syncError?.message || 'Error'}</span>
+                    </>
+                  ) : !existingScoreForDancer.confirmed ? (
+                    !isDurableStorage ? (
+                      <>
+                        <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span>Almacenamiento no duradero (En memoria - no recuperable offline)</span>
+                      </>
+                    ) : (
+                      <>
+                        <RotateCcw className="w-4 h-4 text-amber-400 shrink-0 animate-spin" />
+                        <span>Guardado local (Pendiente de sincronizar)</span>
+                      </>
+                    )
+                  ) : existingScoreForDancer.didNotShow ? (
                     <>
                       <UserX className="w-4 h-4 text-rose-400 shrink-0" />
                       <span>No se presentó (0.00 pts)</span>
@@ -922,7 +1218,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
       <div className="mb-4 flex items-center justify-between text-[11px] text-slate-400 bg-slate-900/60 border border-slate-800 px-3.5 py-2.5 rounded-2xl">
         <span className="flex items-center gap-1.5">
           <Info className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-          Puntuación por criterio: <strong>5.00 a 10.00</strong> (soporta punto y coma decimal).
+          Puntuación por criterio: <strong>{minScore.toFixed(2)} a {maxScore.toFixed(2)}</strong> (soporta punto y coma decimal).
         </span>
         <button
           onClick={() => setShowSummaryModal(true)}
@@ -972,7 +1268,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                       const val = e.target.value;
                       setRawScores((prev) => ({ ...prev, [criterion.id]: val }));
                     }}
-                    placeholder="8.00"
+                    placeholder={formatScore(defaultScore)}
                     className={`w-20 text-center py-1.5 px-2 font-mono font-black text-base rounded-xl border focus:outline-hidden transition ${
                       error
                         ? 'border-rose-500 text-rose-300 bg-rose-950/40'
@@ -983,10 +1279,23 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 </div>
               </div>
 
-              {/* Direct Quick Presets Bar (5.0, 6.0, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0) */}
+              {/* Direct Quick Presets Bar */}
               <div className="flex items-center gap-1 overflow-x-auto py-1 scrollbar-none mb-2">
                 <span className="text-[10px] text-slate-500 mr-1 shrink-0 font-medium">Nota rápida:</span>
-                {[5.0, 6.0, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0].map((presetVal) => {
+                {(maxScore <= 10
+                  ? [5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0]
+                  : [
+                      minScore,
+                      roundToPrecision(minScore + (maxScore - minScore) * 0.25, 1),
+                      roundToPrecision(minScore + (maxScore - minScore) * 0.5, 1),
+                      roundToPrecision(minScore + (maxScore - minScore) * 0.75, 1),
+                      roundToPrecision(maxScore * 0.8, 1),
+                      roundToPrecision(minScore + (maxScore - minScore) * 0.9, 1),
+                      maxScore,
+                    ]
+                )
+                  .filter((val, idx, arr) => val >= minScore && val <= maxScore && arr.indexOf(val) === idx)
+                  .map((presetVal) => {
                   const isActive = currentValStr === formatScore(presetVal);
                   return (
                     <button
@@ -1005,26 +1314,17 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 })}
               </div>
 
-              {/* Touch Stepper Addition-Only Options (+0.05, +0.10, +0.20, +0.25, +0.50, +0.75, +1.00, +1.50, +2.00) */}
+              {/* Touch Stepper Addition-Only Options (+0.05, +0.10, +0.20, +0.25, +0.30, +0.40, +0.50, +0.60, +0.75) */}
               <div className="pt-2 border-t border-slate-800/60">
                 <div className="grid grid-cols-5 sm:grid-cols-9 gap-1 py-1 w-full">
-                  {[
-                    { label: '+0.05', val: 0.05 },
-                    { label: '+0.10', val: 0.1 },
-                    { label: '+0.20', val: 0.2 },
-                    { label: '+0.25', val: 0.25 },
-                    { label: '+0.50', val: 0.5 },
-                    { label: '+0.75', val: 0.75 },
-                    { label: '+1.00', val: 1.0 },
-                    { label: '+1.50', val: 1.5 },
-                    { label: '+2.00', val: 2.0 },
-                  ].map((step) => (
+                  {CRITERION_QUICK_INCREMENTS.map((step) => (
                     <button
                       key={step.label}
                       type="button"
                       onClick={() => adjustScore(criterion.id, step.val)}
-                      className="w-full h-7 px-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[10px] sm:text-[11px] font-mono font-bold transition active:scale-95 border border-slate-700/80 flex items-center justify-center"
-                      title={`Sumar ${step.val} puntos`}
+                      className="w-full h-11 min-h-[44px] px-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[10px] sm:text-[11px] font-mono font-bold transition active:scale-95 border border-slate-700/80 flex items-center justify-center focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
+                      title={`Sumar ${step.val.toFixed(2)} puntos`}
+                      aria-label={`Sumar ${step.val.toFixed(2)} puntos a ${criterion.name}`}
                     >
                       {step.label}
                     </button>
@@ -1053,19 +1353,15 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               </h3>
             </div>
             <p className="text-xs text-amber-200/70 mt-0.5">
-              Rango reglamentario de <strong>0.3 a 3.0</strong> (admite punto o coma). Se descuenta de la nota final.
+              {effectiveMaxPenalty > 0 ? (
+                <>
+                  Rango reglamentario de <strong>{MIN_PENALTY.toFixed(2)} a {effectiveMaxPenalty.toFixed(2)}</strong> (admite punto o coma). Se descuenta de la nota final.
+                </>
+              ) : (
+                <>Penalizaciones deshabilitadas para esta ronda (límite máximo 0.00).</>
+              )}
             </p>
           </div>
-
-          {rawPenalty.trim() !== '' && (
-            <button
-              onClick={handleClearPenalty}
-              className="text-[11px] font-semibold text-amber-400 hover:text-amber-200 flex items-center gap-1 transition"
-            >
-              <RotateCcw className="w-3 h-3" />
-              <span>Quitar</span>
-            </button>
-          )}
         </div>
 
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-3">
@@ -1096,6 +1392,18 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             placeholder="Motivo de la falta (opcional)..."
             className="flex-1 py-2 px-3 bg-slate-950 border border-slate-700 rounded-2xl text-xs text-slate-200 placeholder-slate-500 focus:outline-hidden focus:border-amber-400"
           />
+
+          <button
+            type="button"
+            onClick={handleClearPenalty}
+            disabled={rawPenalty.trim() === '' && penaltyReason.trim() === ''}
+            className="h-11 min-h-[44px] min-w-[44px] px-4 rounded-2xl font-bold text-xs uppercase tracking-wider flex items-center justify-center gap-1.5 transition active:scale-95 focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/40 shrink-0"
+            title="Borrar penalización y motivo"
+            aria-label="Borrar penalización"
+          >
+            <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>BORRAR</span>
+          </button>
         </div>
 
         {!parsedPenalty.valid && (
@@ -1105,30 +1413,34 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
         )}
 
         {/* Quick Penalty Presets */}
-        <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-500/20">
-          <span className="text-[11px] text-amber-400/80 mr-1 font-medium">Preajustes comunes:</span>
-          {[
-            { val: 0.3, label: '-0.3 (Tiempo leve)', reason: 'Exceso/defecto leve de tiempo' },
-            { val: 0.5, label: '-0.5 (Caída de objeto)', reason: 'Caída de utilería o accesorio' },
-            { val: 1.0, label: '-1.0 (Caída/Falta)', reason: 'Caída de bailarín / falta técnica' },
-            { val: 1.5, label: '-1.5 (Vestuario)', reason: 'Falta al código de vestuario' },
-            { val: 2.0, label: '-2.0 (Elemento prohibido)', reason: 'Acrobacia o elemento no permitido' },
-            { val: 3.0, label: '-3.0 (Máxima)', reason: 'Infracción reglamentaria grave' },
-          ].map((preset) => (
-            <button
-              key={preset.val}
-              type="button"
-              onClick={() => setQuickPenalty(preset.val, preset.reason)}
-              className={`px-2.5 py-1 text-xs font-mono font-medium rounded-xl transition active:scale-95 ${
-                rawPenalty === formatScore(preset.val)
-                  ? 'bg-amber-400 text-slate-950 font-bold'
-                  : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/30'
-              }`}
-            >
+        {effectiveMaxPenalty >= 0.3 && (
+          <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-500/20">
+            <span className="text-[11px] text-amber-400/80 mr-1 font-medium">Preajustes comunes:</span>
+            {[
+              { val: 0.3, label: '-0.3 (Tiempo leve)', reason: 'Exceso/defecto leve de tiempo' },
+              { val: 0.5, label: '-0.5 (Caída de objeto)', reason: 'Caída de utilería o accesorio' },
+              { val: 1.0, label: '-1.0 (Caída/Falta)', reason: 'Caída de bailarín / falta técnica' },
+              { val: 1.5, label: '-1.5 (Vestuario)', reason: 'Falta al código de vestuario' },
+              { val: 2.0, label: '-2.0 (Elemento prohibido)', reason: 'Acrobacia o elemento no permitido' },
+              { val: 3.0, label: '-3.0 (Máxima)', reason: 'Infracción reglamentaria grave' },
+            ]
+              .filter((preset) => preset.val <= effectiveMaxPenalty)
+              .map((preset) => (
+                <button
+                  key={preset.val}
+                  type="button"
+                  onClick={() => setQuickPenalty(preset.val, preset.reason)}
+                  className={`px-2.5 py-1 text-xs font-mono font-medium rounded-xl transition active:scale-95 ${
+                    rawPenalty === formatScore(preset.val)
+                      ? 'bg-amber-400 text-slate-950 font-bold'
+                      : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/30'
+                  }`}
+                >
               {preset.label}
             </button>
           ))}
         </div>
+        )}
       </div>
 
       {/* Sticky Bottom Summary Bar & Action */}
@@ -1181,92 +1493,167 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               <span className="truncate hidden sm:inline">Resumen de Calificación</span>
             </button>
 
-            <button
-              type="button"
-              disabled={!isFormValid || isSubmitting}
-              onClick={handleInitiateSubmit}
-              className="h-11 sm:h-12 px-2 sm:px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-amber-500/20 active:scale-95 transition w-full min-w-0"
-            >
-              <Send className="w-4 h-4 shrink-0" />
-              <span className="truncate sm:hidden">
-                {existingScoreForDancer ? 'Actualizar' : 'Enviar'}
-              </span>
-              <span className="truncate hidden sm:inline">
-                {existingScoreForDancer ? 'Actualizar Nota' : 'Enviar Calificación'}
-              </span>
-            </button>
+            {existingScoreForDancer && currentUser.role === 'judge' ? (
+              (() => {
+                const pendingReviewForCurrent = (scoreReviewRequests || api.getState().scoreReviewRequests || []).find(
+                  (r) => r.scoreId === existingScoreForDancer.id && r.status === 'pending'
+                );
+                if (pendingReviewForCurrent) {
+                  return (
+                    <button
+                      type="button"
+                      disabled
+                      className="h-11 sm:h-12 px-2 sm:px-4 rounded-2xl bg-amber-500/20 border border-amber-500/40 text-amber-300 font-bold text-xs sm:text-sm flex items-center justify-center gap-1.5 cursor-not-allowed opacity-80 w-full min-w-0"
+                      title="Ya existe una solicitud de revisión pendiente enviada a la mesa de control"
+                    >
+                      <Clock className="w-4 h-4 shrink-0 text-amber-400" />
+                      <span className="truncate">Revisión solicitada</span>
+                    </button>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (currentDancer) {
+                        handleOpenReviewModal({
+                          dancer: currentDancer,
+                          score: existingScoreForDancer,
+                          turnIndex: selectedDancerIndex + 1,
+                        });
+                      }
+                    }}
+                    className="h-11 sm:h-12 px-2 sm:px-4 rounded-2xl bg-sky-600 hover:bg-sky-500 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-sky-600/20 active:scale-95 transition w-full min-w-0"
+                    title="Esta calificación ya fue enviada. Pulsa para solicitar revisión a la mesa de control"
+                  >
+                    <FileText className="w-4 h-4 shrink-0" />
+                    <span className="truncate sm:hidden">Solicitar rev.</span>
+                    <span className="truncate hidden sm:inline">Solicitar revisión</span>
+                  </button>
+                );
+              })()
+            ) : (
+              <button
+                type="button"
+                disabled={!isFormValid || isSubmitting}
+                onClick={handleInitiateSubmit}
+                className="h-11 sm:h-12 px-2 sm:px-5 rounded-2xl bg-amber-400 hover:bg-amber-300 disabled:opacity-40 disabled:cursor-not-allowed text-slate-950 font-black text-xs sm:text-sm flex items-center justify-center gap-1.5 shadow-lg shadow-amber-500/20 active:scale-95 transition w-full min-w-0"
+              >
+                <Send className="w-4 h-4 shrink-0" />
+                <span className="truncate sm:hidden">
+                  {existingScoreForDancer ? 'Actualizar' : 'Enviar'}
+                </span>
+                <span className="truncate hidden sm:inline">
+                  {existingScoreForDancer ? 'Actualizar Nota' : 'Enviar Calificación'}
+                </span>
+              </button>
+            )}
           </div>
         </div>
       </div>
 
       {/* Confirmation Modal */}
       {showConfirmModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs">
-          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl text-slate-100">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="confirm-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs overflow-y-auto"
+        >
+          <div className="w-full max-w-md bg-slate-900 border border-slate-800 rounded-3xl p-6 shadow-2xl text-slate-100 max-h-[90vh] overflow-y-auto my-auto">
+            {/* NIVEL 1 — Acción */}
             <div className="flex items-center gap-2 mb-4 pb-3 border-b border-slate-800">
-              <Sparkles className="w-5 h-5 text-amber-400" />
-              <h3 className="text-lg font-bold text-white">Confirmar Envío de Calificación</h3>
+              <Sparkles className="w-5 h-5 text-amber-400 shrink-0" aria-hidden="true" />
+              <h3 id="confirm-modal-title" className="text-lg font-bold text-white tracking-tight">
+                Confirmar Envío de Calificación
+              </h3>
             </div>
 
-            <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 mb-4 space-y-2">
+            {submitError && (
+              <div role="alert" className="mb-4 p-3 rounded-2xl bg-rose-950/90 border border-rose-800 text-rose-300 text-xs flex items-start gap-2 shadow-inner">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" aria-hidden="true" />
+                <div className="flex-1">
+                  <p className="font-bold text-rose-200">Rechazo del Servidor</p>
+                  <p>{submitError}</p>
+                </div>
+              </div>
+            )}
+
+            <div className="p-4 rounded-2xl bg-slate-950 border border-slate-800 mb-4 space-y-3">
+              {/* NIVEL 2 — Participante */}
               <div className="text-center py-1">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                <span className="text-[11px] font-bold text-slate-400 uppercase tracking-wider block mb-0.5">
                   Participante
                 </span>
-                <span className="text-base font-black text-white block">
+                <span className="text-lg sm:text-xl font-black text-white block leading-snug break-words">
                   {currentDancer.name}
                 </span>
                 {currentDancer.studioOrCountry && (
-                  <span className="text-xs text-amber-400 font-medium block">
+                  <span className="text-xs text-slate-300 font-medium block mt-0.5 break-words">
                     {currentDancer.studioOrCountry}
                   </span>
                 )}
                 {showDorsal && (
-                  <span className="text-[11px] text-slate-500 font-mono mt-0.5 block">
+                  <span className="inline-block text-xs text-slate-400 font-mono mt-1 px-2 py-0.5 rounded bg-slate-900 border border-slate-800">
                     Dorsal #{currentDancer.bibNumber}
                   </span>
                 )}
               </div>
 
-              <div className="pt-2 border-t border-slate-800/80 space-y-1.5 text-xs">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Categoría / Modalidad:</span>
-                  <span className="text-slate-200">
+              {/* NIVEL 3 — Datos de la evaluación */}
+              <div className="pt-3 border-t border-slate-800/80 space-y-2 text-xs">
+                <div className="flex justify-between items-start gap-2">
+                  <span className="text-slate-400 shrink-0">Categoría / Modalidad:</span>
+                  <span className="text-slate-200 font-medium text-right break-words">
                     {category.name} / {modality.name}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Juez evaluador:</span>
-                  <span className="font-semibold text-amber-400">{currentUser.name}</span>
+                <div className="flex justify-between items-center gap-2">
+                  <span className="text-slate-400 shrink-0">Juez evaluador:</span>
+                  <span className="font-semibold text-slate-100">{currentUser.name}</span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Promedio Criterios Base:</span>
+                <div className="flex justify-between items-center gap-2">
+                  <span className="text-slate-400 shrink-0">Promedio Criterios Base:</span>
                   <span className="font-mono font-semibold text-slate-200">
                     {formatScore(criteriaAverage)} pts
                   </span>
                 </div>
 
+                {/* NIVEL 4 — PENALIZACIÓN */}
                 {parsedPenalty.valid && parsedPenalty.val > 0 && (
-                  <div className="flex justify-between text-amber-400">
-                    <span>
-                      Deducción Penalización ({penaltyReason || 'Falta reglamentaria'}):
-                    </span>
-                    <span className="font-mono font-bold">
+                  <div className="pt-2.5 pb-2.5 px-3 rounded-xl bg-amber-950/20 border border-amber-500/30 flex items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <span className="text-xs font-bold text-amber-300 block">
+                        Deducción por penalización
+                      </span>
+                      <span className="text-[11px] text-amber-200/80 italic block truncate mt-0.5">
+                        {penaltyReason || 'Falta reglamentaria'}
+                      </span>
+                    </div>
+                    <span className="text-base font-mono font-bold text-amber-300 shrink-0">
                       -{formatScore(parsedPenalty.val)} pts
                     </span>
                   </div>
                 )}
 
-                <div className="flex justify-between text-sm font-bold pt-2 border-t border-slate-800 text-white">
-                  <span>Puntaje Neto Final:</span>
-                  <span className="text-lg font-mono text-amber-400 font-black">
-                    {formatScore(finalNetScore)} pts
-                  </span>
+                {/* NIVEL 5 — RESULTADO FINAL */}
+                <div className="flex justify-between items-center pt-3 border-t border-slate-800 text-white">
+                  <div>
+                    <span className="text-xs sm:text-sm font-black uppercase tracking-wider text-slate-100 block">
+                      Puntaje Neto Final:
+                    </span>
+                  </div>
+                  <div className="text-right">
+                    <span className="text-2xl sm:text-3xl font-mono text-amber-400 font-black tracking-tight">
+                      {formatScore(finalNetScore)}
+                    </span>
+                    <span className="text-xs font-bold text-amber-300 ml-1">pts</span>
+                  </div>
                 </div>
               </div>
             </div>
 
-            <p className="text-xs text-slate-400 mb-5 leading-relaxed">
+            <p className="text-xs text-slate-300/90 mb-5 leading-relaxed">
               Al confirmar, tu nota quedará registrada en el sistema. A continuación podrás elegir al siguiente artista o marcar inasistencias.
             </p>
 
@@ -1274,7 +1661,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               <button
                 type="button"
                 onClick={() => setShowConfirmModal(false)}
-                className="flex-1 py-3 rounded-2xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-xs transition"
+                className="flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 active:bg-slate-750 text-slate-200 hover:text-white font-bold text-xs tracking-wide transition border border-slate-700/60 focus:outline-none focus:ring-2 focus:ring-slate-400"
               >
                 Volver a Revisar
               </button>
@@ -1283,9 +1670,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 type="button"
                 disabled={isSubmitting}
                 onClick={handleConfirmSubmit}
-                className="flex-1 py-3 rounded-2xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs shadow-md transition flex items-center justify-center gap-1.5"
+                className="flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 active:bg-amber-500 text-slate-950 font-black text-xs sm:text-sm tracking-wide shadow-md transition flex items-center justify-center gap-1.5 focus:outline-none focus:ring-2 focus:ring-amber-300 focus:ring-offset-2 focus:ring-offset-slate-900 disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                <CheckCircle className="w-4 h-4" />
+                <CheckCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{isSubmitting ? 'Guardando...' : 'Confirmar Envío'}</span>
               </button>
             </div>
@@ -1338,7 +1725,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   const dancerScore = existingScores.find(
                     (s) => s.dancerId === dancer.id && s.judgeId === currentUser.id
                   );
-                  const isAbsent = dancer.didNotShow || dancerScore?.didNotShow;
+                  const isAbsent = isDancerOfficiallyAbsent(dancer) || Boolean(dancerScore?.didNotShow);
                   const isScored = !isAbsent && dancerScore !== undefined;
 
                   return (
@@ -1507,7 +1894,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   (s) => s.dancerId === d.id && s.judgeId === currentUser.id
                 );
                 const isCurrent = globalIndex === selectedDancerIndex;
-                const isAbsent = d.didNotShow || score?.didNotShow;
+                const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
                 const isScored = !isAbsent && score !== undefined;
 
                 return (
@@ -1775,17 +2162,61 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            onClick={() => {
-                              requestChangeDancer(row.turnIndex - 1);
-                              setShowSummaryModal(false);
-                            }}
-                            className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] transition flex items-center gap-1 shadow-sm"
-                          >
-                            <Edit3 className="w-3 h-3" />
-                            <span>{row.score ? 'Editar' : 'Evaluar'}</span>
-                          </button>
+                          {row.score ? (
+                            currentUser.role === 'judge' ? (
+                              (() => {
+                                const pendingReview = (scoreReviewRequests || api.getState().scoreReviewRequests || []).find(
+                                  (r) => r.scoreId === row.score?.id && r.status === 'pending'
+                                );
+                                if (pendingReview) {
+                                  return (
+                                    <span
+                                      className="px-2 py-1 rounded-lg bg-amber-500/20 text-amber-300 border border-amber-500/40 text-[11px] font-semibold flex items-center gap-1 shadow-sm"
+                                      title={`Solicitud de revisión pendiente: ${pendingReview.reason}`}
+                                    >
+                                      <Clock className="w-3 h-3 text-amber-400 shrink-0" />
+                                      <span>Revisión solicitada</span>
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenReviewModal(row)}
+                                    className="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white font-bold text-[11px] transition flex items-center gap-1 shadow-sm min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                                    title="Solicitar a la mesa de control que revise o permita corregir esta calificación"
+                                  >
+                                    <FileText className="w-3 h-3 text-sky-200 shrink-0" />
+                                    <span>Solicitar revisión</span>
+                                  </button>
+                                );
+                              })()
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  requestChangeDancer(row.turnIndex - 1);
+                                  setShowSummaryModal(false);
+                                }}
+                                className="px-2.5 py-1 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-[11px] transition flex items-center gap-1 shadow-sm min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>Editar</span>
+                              </button>
+                            )
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                requestChangeDancer(row.turnIndex - 1);
+                                setShowSummaryModal(false);
+                              }}
+                              className="px-2.5 py-1 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-[11px] transition flex items-center gap-1 shadow-sm min-h-11 min-w-11 sm:min-h-0 sm:min-w-0"
+                            >
+                              <Edit3 className="w-3 h-3" />
+                              <span>Evaluar</span>
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1797,7 +2228,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             {/* Modal Bottom Actions */}
             <div className="pt-3 border-t border-slate-800 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
               <p className="text-slate-400 text-[11px] text-center sm:text-left">
-                Puedes editar cualquier nota antes de que el administrador cierre definitivamente la deliberación.
+                {currentUser.role === 'judge'
+                  ? 'Las calificaciones enviadas no pueden ser modificadas directamente. Usa "Solicitar revisión" si necesitas corrección de la mesa de control.'
+                  : 'Mesa de control: puedes editar calificaciones o revisar solicitudes enviadas por los jueces.'}
               </p>
 
               <div className="flex items-center gap-2 w-full sm:w-auto">
@@ -2150,11 +2583,204 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
         </div>
       )}
 
+      {/*
+        Aviso de sincronización inconcluso. Va en `role="status"` para que un lector de
+        pantalla lo anuncie: aquí la ausencia de datos también es información.
+      */}
+      {syncWarning && (
+        <div
+          role="status"
+          className="fixed top-16 right-4 z-50 bg-amber-400 text-slate-950 font-bold px-4 py-2.5 rounded-2xl shadow-xl flex items-start gap-2 text-xs animate-in slide-in-from-top"
+        >
+          <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+          <span className="max-w-[18rem]">{syncWarning}</span>
+        </div>
+      )}
+
       {/* Absent Notification Toast */}
       {absentNotification && (
         <div className="fixed top-16 right-4 z-50 bg-rose-500 text-white font-bold px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 text-xs animate-in slide-in-from-top">
           <UserX className="w-4 h-4" />
           <span>{absentNotification}</span>
+        </div>
+      )}
+
+      {/* Diálogo de conflicto de concurrencia (HTTP 409) */}
+      {scoreConflict && currentDancer && (
+        <ScoreConflictDialog
+          conflict={scoreConflict}
+          dancerName={`${currentDancer.name}${currentDancer.bibNumber ? ` · Dorsal ${currentDancer.bibNumber}` : ''}`}
+          criteria={activeCriteria}
+          formatScore={formatScore}
+          isResolving={isResolvingConflict}
+          onKeepServer={handleKeepServerVersion}
+          onOverwrite={handleOverwriteWithMine}
+          onCancel={() => {
+            setScoreConflict(null);
+            setSubmitError(null);
+            // El mensaje anterior decía que la nota seguía en la cola local marcada como
+            // rechazada e invitaba a reabrir el participante para compararla. Tras el
+            // arreglo, la nota rechazada ya no se muestra como vigente: lo que se ve es la
+            // versión del servidor. Va como aviso visible, no como error del modal de
+            // confirmación, que a esta altura está cerrado.
+            setSyncWarning(
+              'No se guardó tu nota: el servidor la rechazó porque hay otra versión vigente de esta ' +
+                'calificación. Aquí se muestra esa versión y tu intento quedó registrado en el historial ' +
+                'del servidor. Si prefieres que tu nota prevalezca, vuelve a guardarla.'
+            );
+            setTimeout(() => setSyncWarning(null), 12000);
+          }}
+        />
+      )}
+
+      {/* Review Request Feedback Toast */}
+      {reviewSuccessToast && (
+        <div className="fixed top-16 right-4 z-50 bg-sky-500 text-white font-bold px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 animate-in slide-in-from-top text-xs">
+          <CheckCircle className="w-4 h-4 text-white" />
+          <span>{reviewSuccessToast}</span>
+        </div>
+      )}
+
+      {/* Modal de Solicitud de Revisión de Calificación (para jueces) */}
+      {showReviewModal && reviewTargetScore && reviewTargetDancer && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="review-modal-title"
+          className="fixed inset-0 z-[10000] flex items-center justify-center p-4 bg-black/80 backdrop-blur-xs animate-in fade-in"
+        >
+          <div className="w-full max-w-lg bg-slate-900 border border-slate-700/80 rounded-3xl p-6 shadow-2xl text-slate-100 flex flex-col gap-4 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-2">
+                <FileText className="w-5 h-5 text-sky-400" />
+                <h3 id="review-modal-title" className="text-base sm:text-lg font-bold text-white">
+                  Solicitar Revisión de Calificación
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReviewModal(false);
+                  setReviewError(null);
+                }}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 flex items-center justify-center"
+                aria-label="Cerrar modal"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <p className="text-xs text-slate-400">
+              Esta solicitud será enviada a la mesa de control (Admin / Super Admin). La calificación actual no se modificará hasta que la administración evalúe y atienda la solicitud.
+            </p>
+
+            {/* Context Details Grid */}
+            <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
+              <div className="grid grid-cols-2 gap-2 pb-2 border-b border-slate-800/80">
+                <div>
+                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Participante</span>
+                  <span className="font-bold text-white text-sm block truncate">{reviewTargetDancer.name}</span>
+                  {reviewTargetDancer.bibNumber && (
+                    <span className="text-[11px] text-amber-400 font-mono font-bold block">
+                      Dorsal #{reviewTargetDancer.bibNumber}
+                    </span>
+                  )}
+                </div>
+                <div className="text-right">
+                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Calificación Actual</span>
+                  <span className="font-mono font-black text-amber-400 text-base block">
+                    {formatScore(reviewTargetScore.finalScore)} pts
+                  </span>
+                  {reviewTargetScore.penalty > 0 && (
+                    <span className="text-[10px] text-rose-400 font-mono block">
+                      (Deducción: -{formatScore(reviewTargetScore.penalty)})
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px] text-slate-300">
+                <div>
+                  <span className="text-slate-400">Categoría:</span> <strong className="text-white">{category.name}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400">Modalidad:</span> <strong className="text-white">{modality.name}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400">Juez:</span> <strong className="text-white">{currentUser.name}</strong>
+                </div>
+                <div>
+                  <span className="text-slate-400">Fecha/Hora:</span>{' '}
+                  <span className="font-mono text-slate-400">
+                    {new Date(reviewTargetScore.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            {/* Reason Textarea */}
+            <div>
+              <label htmlFor="review-reason-input" className="block text-xs font-bold text-slate-300 mb-1.5">
+                Motivo / Justificación de la solicitud <span className="text-rose-400">*</span>
+              </label>
+              <textarea
+                id="review-reason-input"
+                rows={3}
+                value={reviewReason}
+                onChange={(e) => {
+                  setReviewReason(e.target.value);
+                  if (reviewError) setReviewError(null);
+                }}
+                placeholder="Explica qué criterio o valor requiere corrección y la justificación correspondiente..."
+                className="w-full px-3 py-2.5 rounded-2xl bg-slate-950 border border-slate-700 text-slate-100 text-xs placeholder:text-slate-600 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-sky-500 resize-none transition"
+              />
+              <span className="text-[10px] text-slate-400 block mt-1">
+                Campo obligatorio. La mesa de control leerá este motivo antes de autorizar o rechazar la revisión.
+              </span>
+            </div>
+
+            {/* Error banner */}
+            {reviewError && (
+              <div className="p-3 rounded-2xl bg-rose-950/90 border border-rose-800 text-rose-300 text-xs flex items-start gap-2 shadow-inner">
+                <AlertTriangle className="w-4 h-4 text-rose-400 shrink-0 mt-0.5" />
+                <span className="flex-1">{reviewError}</span>
+              </div>
+            )}
+
+            {/* Dialog Actions */}
+            <div className="flex items-center justify-end gap-2.5 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => {
+                  setShowReviewModal(false);
+                  setReviewError(null);
+                }}
+                disabled={isSubmittingReview}
+                className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-300 font-bold text-xs transition min-h-11 min-w-11 flex items-center justify-center"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="button"
+                onClick={handleSubmitReviewRequest}
+                disabled={isSubmittingReview || !reviewReason.trim()}
+                className="px-5 py-2.5 rounded-xl bg-sky-600 hover:bg-sky-500 disabled:opacity-40 disabled:cursor-not-allowed text-white font-black text-xs transition shadow-md shadow-sky-600/30 flex items-center justify-center gap-1.5 min-h-11 min-w-11"
+              >
+                {isSubmittingReview ? (
+                  <>
+                    <span className="w-3.5 h-3.5 border-2 border-white/30 border-t-white rounded-full animate-spin shrink-0" />
+                    <span>Enviando...</span>
+                  </>
+                ) : (
+                  <>
+                    <Send className="w-3.5 h-3.5 shrink-0" />
+                    <span>Enviar Solicitud</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

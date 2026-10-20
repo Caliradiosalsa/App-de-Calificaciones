@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+node_modules/
+dist/
+server_db.json
+server_db.backup*
+.omo/
+auditoria-codigo.txt

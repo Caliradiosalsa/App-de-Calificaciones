@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { User } from '../types/scoring';
-import { KeyRound, Lock, ShieldCheck, UserCheck, AlertCircle, Eye, EyeOff } from 'lucide-react';
+import { KeyRound, Lock, ShieldCheck, UserCheck, AlertCircle, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { api } from '../services/api';
 
 interface LoginModalProps {
   users: User[];
@@ -11,27 +12,33 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
   const [selectedUserId, setSelectedUserId] = useState<string>(users[2]?.id || '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const selectedUser = users.find((u) => u.id === selectedUserId) || users[0];
 
   const handleQuickSelect = (u: User) => {
     setSelectedUserId(u.id);
-    setPassword(u.password || '');
+    setPassword('');
     setError(null);
   };
 
-  const handleFormSubmit = (e: React.FormEvent) => {
+  const handleFormSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedUser) return;
 
-    if (selectedUser.password && selectedUser.password !== password) {
-      setError('Contraseña incorrecta para este usuario.');
+    setLoading(true);
+    setError(null);
+
+    const res = await api.login(selectedUser.username, password);
+    setLoading(false);
+
+    if (!res.success || !res.user) {
+      setError(res.error || 'Credenciales incorrectas o usuario no autorizado.');
       return;
     }
 
-    setError(null);
-    onLogin(selectedUser);
+    onLogin(res.user);
   };
 
   return (
@@ -66,7 +73,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
                     key={judge.id}
                     type="button"
                     onClick={() => handleQuickSelect(judge)}
-                    className={`p-2.5 rounded-xl text-left border transition relative flex flex-col justify-between ${
+                    className={`min-h-11 p-2.5 rounded-xl text-left border transition relative flex flex-col justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
                       isSelected
                         ? 'bg-amber-400/10 border-amber-400 text-white shadow-sm ring-1 ring-amber-400/30'
                         : 'bg-slate-950/60 border-slate-800 text-slate-300 hover:border-slate-700 hover:bg-slate-800/50'
@@ -107,7 +114,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
                     key={adminUser.id}
                     type="button"
                     onClick={() => handleQuickSelect(adminUser)}
-                    className={`p-3 rounded-xl text-left border transition flex items-center justify-between ${
+                    className={`min-h-11 p-3 rounded-xl text-left border transition flex items-center justify-between focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
                       isSelected
                         ? isSuper
                           ? 'bg-purple-500/15 border-purple-400 text-white ring-1 ring-purple-400/30'
@@ -145,13 +152,16 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder={`Clave de ${selectedUser?.name || 'usuario'}`}
-                className="w-full pl-9 pr-10 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-sm text-white placeholder-slate-500 focus:outline-hidden focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
+                className="w-full pl-9 pr-10 min-h-11 py-2.5 bg-slate-950 border border-slate-700 rounded-xl text-base sm:text-sm text-white placeholder-slate-500 focus:outline-2 focus:outline-offset-2 focus:outline-amber-400 focus:border-amber-400 focus:ring-1 focus:ring-amber-400"
                 required
+                aria-label={`Clave de ${selectedUser?.name || 'usuario'}`}
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
-                className="absolute inset-y-0 right-0 pr-3 flex items-center text-slate-400 hover:text-white"
+                className="absolute inset-y-0 right-0 w-11 px-3 flex items-center justify-center text-slate-400 hover:text-white focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-amber-400"
+                aria-label={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                title={showPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -159,10 +169,15 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
 
             <button
               type="submit"
-              className="w-full sm:w-auto px-6 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-bold text-sm shadow-md transition flex items-center justify-center gap-2 shrink-0 active:scale-95"
+              disabled={loading}
+              className={`w-full sm:w-auto px-6 min-h-11 py-2.5 rounded-xl font-bold text-sm shadow-md transition flex items-center justify-center gap-2 shrink-0 active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
+                loading
+                  ? 'bg-amber-500/50 text-slate-900 cursor-not-allowed'
+                  : 'bg-amber-400 hover:bg-amber-300 text-slate-950'
+              }`}
             >
-              <KeyRound className="w-4 h-4" />
-              <span>Ingresar como {selectedUser?.name.split(' - ')[0]}</span>
+              {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <KeyRound className="w-4 h-4" />}
+              <span>{loading ? 'Verificando...' : `Ingresar como ${selectedUser?.name.split(' - ')[0]}`}</span>
             </button>
           </div>
 

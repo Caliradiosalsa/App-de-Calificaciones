@@ -8,8 +8,21 @@ import {
   PodiumVote,
   DebateMessage,
   DancerResult,
+  TieResolutionRecord,
+  CompetitionSettings,
+  getEffectiveMinScore,
+  getEffectiveMaxScore,
+  isDancerOfficiallyAbsent,
+  isBibNumberEnabled,
 } from '../types/scoring';
 import { formatScore } from '../utils/numberParser';
+import {
+  detectTies,
+  DetectedTie,
+  TieDetectionResult,
+} from '../utils/scoringCalculations';
+import { calculateRoundResults } from '../utils/roundResults';
+import { sanitizeFilename, getExportPositionLabel } from '../utils/exportFormatter';
 import {
   Award,
   Crown,
@@ -27,8 +40,12 @@ import {
   Search,
   XCircle,
   X,
+  Scale,
+  FileCheck,
+  Info,
+  Download,
 } from 'lucide-react';
-import * as XLSX from 'xlsx';
+import { loadXLSX } from '../utils/importer';
 
 interface PodiumViewProps {
   categories: Category[];
@@ -39,10 +56,14 @@ interface PodiumViewProps {
   debateMessages: DebateMessage[];
   currentUser: User;
   onVote: (approved: boolean, notes?: string) => Promise<void>;
-  onSendMessage: (text: string) => Promise<void>;
+  onSendMessage: (text: string, isConvocation?: boolean) => Promise<void>;
   selectedCategoryId: string;
   selectedModalityId: string;
   onSelectRound: (catId: string, modId: string) => void;
+  tieResolutions?: Record<string, TieResolutionRecord>;
+  onSaveTieResolution?: (resolution: TieResolutionRecord) => Promise<void>;
+  competition?: CompetitionSettings;
+  onOpenExportCenter?: () => void;
 }
 
 export const PodiumView: React.FC<PodiumViewProps> = ({
@@ -58,6 +79,10 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   selectedCategoryId,
   selectedModalityId,
   onSelectRound,
+  tieResolutions,
+  onSaveTieResolution,
+  competition,
+  onOpenExportCenter,
 }) => {
   const [activeTab, setActiveTab] = useState<'podium' | 'debate' | 'penalties'>('podium');
   const [chatInput, setChatInput] = useState('');
@@ -67,19 +92,39 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   const [penaltySearch, setPenaltySearch] = useState('');
   const [showAllRoundsPenalties, setShowAllRoundsPenalties] = useState(false);
 
+  // Per-user local dismissal of tie alerts (never affects other users or mutates votes)
+  const [userDismissedTieIds, setUserDismissedTieIds] = useState<string[]>(() => {
+    if (typeof window === 'undefined') return [];
+    try {
+      const stored = localStorage.getItem(`danza_dismissed_ties_${currentUser.id}`);
+      return stored ? JSON.parse(stored) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Human resolution modal state
+  const [showTieResolutionModal, setShowTieResolutionModal] = useState(false);
+  const [resolutionMethod, setResolutionMethod] = useState<'jury_deliberation' | 'tie_breaker_round'>('jury_deliberation');
+  const [resolutionParticipatingJudges, setResolutionParticipatingJudges] = useState<string[]>([]);
+  const [resolutionJustification, setResolutionJustification] = useState('');
+  const [resolutionCustomRanks, setResolutionCustomRanks] = useState<Record<string, number>>({});
+  const [resolutionError, setResolutionError] = useState<string | null>(null);
+  const [savingResolution, setSavingResolution] = useState(false);
+
   const isAdminOrSuper = currentUser.role === 'admin' || currentUser.role === 'superadmin';
 
   const roundKey = `${selectedCategoryId}_${selectedModalityId}`;
   const currentCategory = categories.find((c) => c.id === selectedCategoryId) || categories[0];
   const currentModality = currentCategory?.modalities.find((m) => m.id === selectedModalityId) || currentCategory?.modalities[0];
 
-  const isSalsaMode = useMemo(() => {
-    const catName = currentCategory?.name?.toLowerCase() || '';
-    const modName = currentModality?.name?.toLowerCase() || '';
-    const isSalsaKeyword = catName.includes('salsa') || modName.includes('salsa');
-    const showDorsalPref = typeof window !== 'undefined' ? localStorage.getItem('danza_show_dorsal') === 'true' : false;
-    return isSalsaKeyword || !showDorsalPref;
-  }, [currentCategory, currentModality]);
+  /*
+   * REG-03: una sola regla de dorsal. Antes esta vista deducía el modo por la palabra
+   * «salsa» del nombre y por `localStorage.danza_show_dorsal`, mientras la hoja de
+   * puntuación, el panel y las exportaciones usaban `isBibNumberEnabled`. El podio podía
+   * ocultar el dorsal que el CSV/XLSX sí exportaba.
+   */
+  const usesBibNumber = isBibNumberEnabled(competition, currentCategory, currentModality);
   // Dancers in this round
   const roundDancers = useMemo(() => {
     if (!currentCategory || !currentModality) return [];
@@ -88,85 +133,40 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     );
   }, [dancers, currentCategory, currentModality]);
 
-  // Calculate accumulated sum of all judges' submissions for each dancer
-  const rankedResults: DancerResult[] = useMemo(() => {
-    if (roundDancers.length === 0) return [];
+  // Judge panel for this round
+  const assignedJudgeIds = currentModality?.assignedJudgeIds;
+  const hasAssignedPanel = Array.isArray(assignedJudgeIds) && assignedJudgeIds.length > 0;
+  const currentTieResolution = tieResolutions?.[roundKey];
 
-    const list: DancerResult[] = roundDancers.map((dancer) => {
-      // Find all scores for this dancer
-      const dancerScores = scores.filter((s) => s.dancerId === dancer.id);
-
-      const judgeBreakdown = dancerScores.map((s) => {
-        // If criteriaTotal in legacy submission was > 10, normalize to scale 5.00 - 10.00
-        const criteriaTotal = s.totalCriteria > 10 ? Math.round((s.totalCriteria / 10) * 100) / 100 : s.totalCriteria;
-        const penalty = s.penalty;
-        const netScore = s.finalScore > 10 ? Math.max(0, Math.round((criteriaTotal - penalty) * 100) / 100) : s.finalScore;
-
-        return {
-          judgeId: s.judgeId,
-          judgeName: s.judgeName,
-          criteriaTotal,
-          penalty,
-          penaltyReason: s.penaltyReason,
-          netScore,
-        };
-      });
-
-      const totalAccumulated = judgeBreakdown.reduce((acc, curr) => acc + curr.criteriaTotal, 0);
-      const totalPenalties = judgeBreakdown.reduce((acc, curr) => acc + curr.penalty, 0);
-      const judgeCount = dancerScores.length;
-
-      const isAbsent = dancer.didNotShow || dancerScores.some((s) => s.didNotShow);
-
-      // Net score strictly on 5.00 - 10.00 scale (average of judges' net evaluations)
-      // When 1 judge scores 8.00 with 0.3 penalty, net is 7.70. Bounded to [5.00, 10.00]
-      // If absent ("No se presentó"), net score is always 0.00
-      const finalNetScore = isAbsent
-        ? 0
-        : judgeCount > 0
-        ? Math.min(10.0, Math.max(5.0, Math.round(((totalAccumulated - totalPenalties) / judgeCount) * 100) / 100))
-        : 0;
-
-      return {
-        dancer,
-        categoryName: currentCategory?.name || '',
-        modalityName: currentModality?.name || '',
-        judgeCount,
-        judgeScores: judgeBreakdown,
-        totalAccumulated: isAbsent ? 0 : Math.round(totalAccumulated * 100) / 100,
-        totalPenalties: Math.round(totalPenalties * 100) / 100,
-        finalNetScore,
-        rank: 0,
-        isPodium: false,
-        isRecognition: false,
-        didNotShow: isAbsent,
-      };
+  // Motor canónico de resultados de ronda y podio (FOUNDATION-001)
+  const roundResultsSummary = useMemo(() => {
+    return calculateRoundResults({
+      category: currentCategory,
+      modality: currentModality,
+      dancers,
+      scores,
+      competition,
+      tieResolution: currentTieResolution,
+      options: {
+        applyTieResolution: true, // Aplica la resolución humana canónica si existe registrada
+      },
     });
+  }, [currentCategory, currentModality, dancers, scores, competition, currentTieResolution]);
 
-    // Sort: absent participants always placed at the end; others descending by finalNetScore
-    list.sort((a, b) => {
-      if (a.didNotShow && !b.didNotShow) return 1;
-      if (!a.didNotShow && b.didNotShow) return -1;
-      return b.finalNetScore - a.finalNetScore;
-    });
+  const rankedResults: DancerResult[] = roundResultsSummary.rankedResults;
+  const tieDetectionResult: TieDetectionResult = roundResultsSummary.tieDetectionResult;
 
-    // Assign rank (absent participants do not take podium positions)
-    let validRank = 1;
-    list.forEach((item) => {
-      if (item.didNotShow) {
-        item.rank = 0;
-        item.isPodium = false;
-        item.isRecognition = false;
-      } else {
-        item.rank = validRank;
-        item.isPodium = validRank <= 3;
-        item.isRecognition = validRank > 3 && validRank <= 10;
-        validRank++;
-      }
-    });
+  // Judge panel for this round
+  const assignedJudges = useMemo(() => {
+    if (!hasAssignedPanel || !assignedJudgeIds) return [];
+    return users.filter((u) => assignedJudgeIds.includes(u.id));
+  }, [hasAssignedPanel, assignedJudgeIds, users]);
 
-    return list;
-  }, [roundDancers, scores, currentCategory, currentModality]);
+  const isCurrentUserAssignedJudge =
+    currentUser.role === 'judge' && Boolean(assignedJudgeIds?.includes(currentUser.id));
+
+  const isExplicitFinalRound = currentModality?.roundType === 'final';
+  const hasRoundTypeConfigured = currentModality?.roundType !== undefined;
 
   // Votes for this round
   const roundVotes = useMemo(() => {
@@ -188,8 +188,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
   }, [debateMessages, roundKey]);
 
-  // Active judges count
-  const judgeUsers = users.filter((u) => u.role === 'judge');
+  // Active judges in panel (or all judges if panel not assigned yet)
+  const judgeUsers = hasAssignedPanel ? assignedJudges : users.filter((u) => u.role === 'judge');
 
   // Detailed penalties history for admin and super admin auditing
   const penaltiesHistory = useMemo(() => {
@@ -203,8 +203,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
         const dancer = dancers.find((d) => d.id === s.dancerId);
         const cat = categories.find((c) => c.id === dancer?.categoryId);
         const mod = cat?.modalities.find((m) => m.id === dancer?.modalityId);
-        const criteriaTotal = s.totalCriteria > 10 ? Math.round((s.totalCriteria / 10) * 100) / 100 : s.totalCriteria;
-        const netScore = s.finalScore > 10 ? Math.max(0, Math.round((criteriaTotal - s.penalty) * 100) / 100) : s.finalScore;
+        const criteriaTotal = s.totalCriteria;
+        const netScore = s.finalScore;
 
         return {
           id: s.id,
@@ -239,7 +239,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     );
   }, [penaltiesHistory, penaltySearch]);
 
-  const exportPenaltiesToExcel = () => {
+  const exportPenaltiesToExcel = async () => {
+    const XLSX = await loadXLSX();
     if (filteredPenalties.length === 0) return;
 
     const data = filteredPenalties.map((p) => ({
@@ -261,7 +262,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Auditoria_Penalizaciones');
     XLSX.writeFile(
       workbook,
-      `Auditoria_Penalizaciones_${new Date().toISOString().slice(0, 10)}.xlsx`
+      sanitizeFilename(`Auditoria_Penalizaciones_${new Date().toISOString().slice(0, 10)}.xlsx`)
     );
   };
 
@@ -302,33 +303,142 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     );
   };
 
-  const exportPodiumToExcel = () => {
+  const handleDismissTieAlert = (key: string) => {
+    const updated = Array.from(new Set([...userDismissedTieIds, key]));
+    setUserDismissedTieIds(updated);
+    try {
+      localStorage.setItem(`danza_dismissed_ties_${currentUser.id}`, JSON.stringify(updated));
+    } catch {
+      // storage unavailable
+    }
+  };
+
+  const handleConvokeDebate = async () => {
+    // Only assigned judges can formally convoke the panel for debate
+    if (!isCurrentUserAssignedJudge) return;
+
+    const tieDetails = tieDetectionResult.ties
+      .filter((t) => t.requiresDebateNotification)
+      .map((t) => `puestos [${t.ranks.join(', ')}] con nota ${formatScore(t.tiedScore)} pts`)
+      .join('; ');
+
+    // Send formal alert message to debate chat without mutating or creating any PodiumVote
+    await onSendMessage(
+      `🚨 Convocatoria formal de debate: El Juez ${currentUser.name} convoca al panel asignado para deliberar sobre el empate detectado en: ${tieDetails}.`,
+      true
+    );
+
+    const { notificationService } = await import('../services/notifications');
+    notificationService.notify(
+      'Mesa de Debate Convocada por Empate',
+      `El Juez ${currentUser.name} ha convocado formalmente al panel asignado para deliberar sobre el empate en puestos premiados.`,
+      'admin_announcement'
+    );
+
+    setActiveTab('debate');
+  };
+
+  const handleSaveResolution = async () => {
+    if (!resolutionJustification.trim()) return;
+    if (resolutionParticipatingJudges.length === 0) return;
+    if (!onSaveTieResolution) return;
+
+    const tiedParticipantIds = Array.from(
+      new Set(tieDetectionResult.ties.flatMap((t) => t.participantIds))
+    );
+
+    const resolvedRanking = tiedParticipantIds.map((pId) => ({
+      participantId: pId,
+      assignedRank: resolutionCustomRanks[pId] || 1,
+      notes: 'Resuelto por decisión oficial del jurado',
+    }));
+
+    const newRecord: TieResolutionRecord & { expectedResolvedAt?: string } = {
+      method: resolutionMethod,
+      participatingJudgeIds: resolutionParticipatingJudges,
+      resolvedRanking,
+      justificationNotes: resolutionJustification.trim(),
+      resolvedAt: new Date().toISOString(),
+      recordedByUserId: currentUser.id,
+      // P1-10: al re-resolver, el cliente declara qué versión vio. El servidor rechaza el
+      // reemplazo silencioso si hay otra resolución vigente.
+      expectedResolvedAt: currentTieResolution?.resolvedAt,
+    };
+
+    setResolutionError(null);
+    setSavingResolution(true);
+    try {
+      await onSaveTieResolution(newRecord);
+    } catch (error) {
+      setResolutionError(
+        error instanceof Error
+          ? error.message
+          : 'No se pudo registrar la resolución oficial. Intente de nuevo.'
+      );
+      setSavingResolution(false);
+      return;
+    }
+    setSavingResolution(false);
+
+    const judgeNames = users
+      .filter((u) => resolutionParticipatingJudges.includes(u.id))
+      .map((u) => u.name)
+      .join(', ');
+
+    const methodName =
+      resolutionMethod === 'jury_deliberation'
+        ? 'Deliberación y Consenso del Jurado'
+        : 'Ronda de Desempate en Tarima';
+
+    // El mensaje de «registrada» solo se envía después de que el servidor confirmó.
+    await onSendMessage(
+      `📋 Resolución Oficial de Empate Registrada: El jurado resolvió el empate mediante ${methodName}. Jueces participantes: ${judgeNames}. Justificación técnica: "${resolutionJustification.trim()}".`
+    );
+
+    setShowTieResolutionModal(false);
+    setResolutionJustification('');
+  };
+
+  const exportPodiumToExcel = async () => {
+    const XLSX = await loadXLSX();
     if (rankedResults.length === 0) return;
 
-    const data = rankedResults.map((r) => ({
-      Posición: r.rank <= 3 ? `Puesto ${r.rank} (Podio)` : `Puesto ${r.rank} (Reconocimiento)`,
-      Dorsal: r.dancer.bibNumber,
-      Artista: r.dancer.name,
-      Categoría: r.categoryName,
-      Modalidad: r.modalityName,
-      Academia: r.dancer.studioOrCountry || '',
-      'Jueces Evaluaron': r.judgeCount,
-      'Sumatoria Criterios': r.totalAccumulated,
-      'Total Deducciones': r.totalPenalties,
-      'Puntaje Neto Final': r.finalNetScore,
-    }));
+    const usesBib = isBibNumberEnabled(competition, currentCategory, currentModality);
+
+    const data = rankedResults.map((r) => {
+      const posicionLabel = getExportPositionLabel(r);
+
+      const row: Record<string, any> = {
+        Posición: posicionLabel,
+      };
+
+      if (usesBib) {
+        row['Dorsal'] = r.dancer.bibNumber || '';
+      }
+
+      row['Artista'] = r.dancer.name;
+      row['Categoría'] = r.categoryName;
+      row['Modalidad'] = r.modalityName;
+      row['Academia'] = r.dancer.studioOrCountry || '';
+      row['Jueces Evaluaron'] = r.judgeCount;
+      row['Sumatoria Criterios'] = r.totalAccumulated;
+      row['Total Deducciones'] = r.totalPenalties;
+      row['Puntaje Neto Final'] = r.finalNetScore;
+
+      return row;
+    });
 
     const worksheet = XLSX.utils.json_to_sheet(data);
     const workbook = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(workbook, worksheet, 'Resultados_Podio');
     XLSX.writeFile(
       workbook,
-      `Podio_${currentCategory?.name || 'Cat'}_${currentModality?.name || 'Mod'}.xlsx`
+      sanitizeFilename(`Podio_${currentCategory?.name || 'Cat'}_${currentModality?.name || 'Mod'}.xlsx`)
     );
   };
 
   return (
-    <div className="max-w-5xl w-full mx-auto px-3 sm:px-4 py-6 pb-24 max-w-full overflow-x-hidden">
+    <div className="max-w-6xl w-full mx-auto px-4 sm:px-6 py-6 pb-24 overflow-x-hidden">
       {/* Header and Round Selector */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 mb-6">
         <div>
@@ -353,7 +463,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                 onSelectRound(cat.id, cat.modalities[0].id);
               }
             }}
-            className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-semibold text-white focus:outline-hidden focus:border-amber-400"
+            aria-label="Categoría"
+            className="min-h-11 w-full sm:w-auto px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-semibold text-white focus:outline-2 focus:outline-offset-2 focus:outline-amber-400"
           >
             {categories.map((c) => (
               <option key={c.id} value={c.id}>
@@ -366,7 +477,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             <select
               value={currentModality?.id}
               onChange={(e) => onSelectRound(currentCategory.id, e.target.value)}
-              className="px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-semibold text-amber-400 focus:outline-hidden focus:border-amber-400"
+              aria-label="Modalidad"
+              className="min-h-11 w-full sm:w-auto px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-semibold text-amber-400 focus:outline-2 focus:outline-offset-2 focus:outline-amber-400"
             >
               {currentCategory.modalities.map((m) => (
                 <option key={m.id} value={m.id}>
@@ -377,14 +489,28 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
           )}
 
           {isAdminOrSuper && (
-            <button
-              onClick={exportPodiumToExcel}
-              className="px-3 py-2 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 text-xs font-bold transition flex items-center gap-1.5 shrink-0 shadow-sm"
-              title="EXPORTAR RESULTADOS A EXCEL"
-            >
-              <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
-              <span>EXPORTAR RESULTADOS A EXCEL</span>
-            </button>
+            <div className="flex items-center gap-2 flex-wrap">
+              {onOpenExportCenter && (
+                <button
+                  type="button"
+                  onClick={onOpenExportCenter}
+                  className="px-3 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition flex items-center gap-1.5 shrink-0 shadow-sm min-h-[44px] focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
+                  title="Abrir Centro Oficial de Exportación de Resultados"
+                >
+                  <Download className="w-4 h-4" />
+                  <span>Centro de Exportación</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={exportPodiumToExcel}
+                className="px-3 py-2 rounded-xl bg-emerald-950/80 hover:bg-emerald-900 text-emerald-300 border border-emerald-700/60 text-xs font-bold transition flex items-center gap-1.5 shrink-0 shadow-sm min-h-[44px]"
+                title="EXPORTAR RESULTADOS A EXCEL"
+              >
+                <FileSpreadsheet className="w-4 h-4 text-emerald-400" />
+                <span>Excel Rápido</span>
+              </button>
+            </div>
           )}
         </div>
       </div>
@@ -394,7 +520,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto">
           <button
             onClick={() => setActiveTab('podium')}
-            className={`flex-1 sm:flex-none px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center sm:justify-start gap-1.5 shrink-0 ${
+            className={`flex-1 sm:flex-none min-h-11 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center sm:justify-start gap-1.5 shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
               activeTab === 'podium'
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
                 : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
@@ -406,7 +532,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
 
           <button
             onClick={() => setActiveTab('debate')}
-            className={`flex-1 sm:flex-none px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center sm:justify-start gap-1.5 relative shrink-0 ${
+            className={`flex-1 sm:flex-none min-h-11 px-3 sm:px-3.5 py-2 rounded-xl text-xs font-bold transition flex items-center justify-center sm:justify-start gap-1.5 relative shrink-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-amber-400 ${
               activeTab === 'debate'
                 ? 'bg-amber-400 text-slate-950 shadow-sm'
                 : 'bg-slate-900 text-slate-400 hover:text-white border border-slate-800'
@@ -455,6 +581,182 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
         </div>
       </div>
 
+      {/* Missing configuration notice: Round Type */}
+      {!hasRoundTypeConfigured && (
+        <div className="mb-4 p-4 rounded-2xl bg-slate-900 border border-slate-800 flex items-start gap-3">
+          <Info className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="text-xs font-bold text-slate-300 block">
+              Configuración de Ronda Pendiente
+            </span>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Esta modalidad no tiene configurado explícitamente su tipo de ronda (preliminar, semifinal o final). Según el reglamento oficial, las alertas y debates de desempate aplican <strong>únicamente a la ronda final</strong>.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Non-final round notice */}
+      {hasRoundTypeConfigured && !isExplicitFinalRound && (
+        <div className="mb-4 p-4 rounded-2xl bg-slate-900 border border-slate-800 flex items-start gap-3">
+          <Info className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="text-xs font-bold text-sky-300 block">
+              Ronda Clasificatoria ({currentModality?.roundType})
+            </span>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Según el reglamento del torneo, los empates en rondas clasificatorias se muestran de forma informativa y no generan avisos de debate ni desempates formales.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Missing configuration notice: Assigned Judge Panel */}
+      {!hasAssignedPanel && (
+        <div className="mb-4 p-4 rounded-2xl bg-amber-950/30 border border-amber-800/40 flex items-start gap-3">
+          <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="text-xs font-bold text-amber-300 block">
+              Panel de Jueces no asignado
+            </span>
+            <p className="text-xs text-amber-200/80 mt-0.5">
+              No se ha asignado un panel de jurados formal para esta ronda. El sistema no asume jueces predeterminados. Para habilitar quórum y la convocatoria formal de debate por parte del jurado, asigne los jueces de la ronda en administración.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Not assigned judge notice */}
+      {currentUser.role === 'judge' && hasAssignedPanel && !isCurrentUserAssignedJudge && (
+        <div className="mb-4 p-4 rounded-2xl bg-slate-900 border border-slate-800 flex items-start gap-3">
+          <ShieldAlert className="w-5 h-5 text-slate-400 shrink-0 mt-0.5" />
+          <div>
+            <span className="text-xs font-bold text-slate-300 block">
+              Jurado no asignado a esta ronda
+            </span>
+            <p className="text-xs text-slate-400 mt-0.5">
+              Usted está autenticado como juez ({currentUser.name}), pero no forma parte del panel asignado para calificar esta ronda.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Official Human Jury Resolution Card (if resolved) */}
+      {currentTieResolution && (
+        <div className="mb-6 p-4 sm:p-5 rounded-2xl bg-slate-900 border-2 border-emerald-500/60 shadow-xl shadow-emerald-950/30">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 border border-emerald-500/40 shadow-sm">
+              <CheckCircle className="w-6 h-6" />
+            </div>
+            <div className="flex-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400 block">
+                  🏛️ Acta Oficial de Resolución Humana de Empate
+                </span>
+                <span className="text-[11px] font-mono text-slate-400">
+                  {new Date(currentTieResolution.resolvedAt).toLocaleString()}
+                </span>
+              </div>
+              <p className="text-xs sm:text-sm font-bold text-white mt-1">
+                Método adoptado: {currentTieResolution.method === 'jury_deliberation' ? 'Deliberación y Consenso del Jurado' : 'Ronda de Desempate en Tarima'}
+              </p>
+              <p className="text-xs text-slate-300 mt-1">
+                <strong className="text-amber-300">Justificación Técnica:</strong> "{currentTieResolution.justificationNotes}"
+              </p>
+              <div className="mt-2 pt-2 border-t border-slate-800 flex flex-wrap items-center gap-4 text-xs text-slate-400">
+                <span>
+                  <strong>Jueces Participantes:</strong>{' '}
+                  {users
+                    .filter((u) => currentTieResolution.participatingJudgeIds.includes(u.id))
+                    .map((u) => u.name)
+                    .join(', ') || currentTieResolution.participatingJudgeIds.join(', ')}
+                </span>
+                <span>
+                  <strong>Puestos Asignados:</strong>{' '}
+                  {currentTieResolution.resolvedRanking
+                    .map((r) => {
+                      const d = dancers.find((dn) => dn.id === r.participantId);
+                      return `${d?.name || r.participantId} -> Puesto ${r.assignedRank}`;
+                    })
+                    .join(' | ')}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Automatic Tie Detection Banner (Final Round Awarded Positions) */}
+      {isExplicitFinalRound && hasAssignedPanel && tieDetectionResult.hasDebateTies && !roundResultsSummary.tieResolutionApplied && !currentTieResolution && !userDismissedTieIds.includes(roundKey) && (
+        <div className="mb-6 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-950/80 via-slate-900 to-slate-900 border-2 border-amber-500 shadow-xl shadow-amber-950/40 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-amber-500 text-slate-950 font-black flex items-center justify-center shrink-0 shadow-lg">
+              <Scale className="w-6 h-6" />
+            </div>
+            <div>
+              <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 block">
+                ⚖️ Aviso de Empate en Puestos Premiados (Ronda Final)
+              </span>
+              <div className="space-y-1 mt-1">
+                {tieDetectionResult.ties.filter((t) => t.requiresDebateNotification).map((t) => (
+                  <p key={t.id} className="text-xs sm:text-sm font-bold text-white leading-tight">
+                    Empate en {t.ranks.length > 2 ? 'los puestos' : 'el puesto'} {t.ranks.join(', ')} con calificación de <span className="text-amber-300 font-mono">{formatScore(t.tiedScore)}</span> pts.
+                    {t.isLastMedalBoundaryTie && (
+                      <span className="block text-[11px] font-normal text-amber-200/90 italic">
+                        (Afecta el corte de la última medalla: puestos premiados 1 a {tieDetectionResult.lastAwardedRank})
+                      </span>
+                    )}
+                  </p>
+                ))}
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1.5 leading-relaxed">
+                ℹ️ Esta alerta es estrictamente informativa: no inicia ni resuelve el debate automáticamente. Cualquier juez asignado puede convocar al debate y los jueces deciden el desempate.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 w-full md:w-auto shrink-0">
+            {isCurrentUserAssignedJudge && (
+              <button
+                onClick={handleConvokeDebate}
+                className="flex-1 md:flex-none px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs transition flex items-center justify-center gap-1.5 shadow-md"
+              >
+                <MessageSquare className="w-4 h-4 fill-slate-950" />
+                <span>Convocar Mesa de Debate</span>
+              </button>
+            )}
+
+            {isCurrentUserAssignedJudge && (
+              <button
+                onClick={() => {
+                  const initialRanks: Record<string, number> = {};
+                  tieDetectionResult.ties.forEach((t) => {
+                    t.participantIds.forEach((pId, idx) => {
+                      initialRanks[pId] = t.ranks[idx] || t.ranks[0];
+                    });
+                  });
+                  setResolutionCustomRanks(initialRanks);
+                  setResolutionParticipatingJudges(assignedJudges.map((u) => u.id));
+                  setShowTieResolutionModal(true);
+                }}
+                className="flex-1 md:flex-none px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-xs transition flex items-center justify-center gap-1.5 shadow-md"
+              >
+                <FileCheck className="w-4 h-4" />
+                <span>Registrar Resolución Humana</span>
+              </button>
+            )}
+
+            <button
+              onClick={() => handleDismissTieAlert(roundKey)}
+              className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs font-semibold transition"
+              title="Ocultar aviso para este usuario (no altera votos ni afecta a otros jurados)"
+            >
+              Descartar para mí
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Prominent Active Debate Alert Banner for Admin, SuperAdmin, and Judges */}
       {roundVotes.some((v) => !v.approved) && (
         <div className="mb-6 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-rose-950/90 via-slate-900 to-slate-900 border-2 border-rose-500 shadow-xl shadow-rose-950/40 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 animate-pulse">
@@ -496,7 +798,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             Dictamen del Jurado
           </span>
           <p className="text-xs text-slate-300 mt-0.5">
-            {currentUserVote
+            {currentUser.role === 'judge' && hasAssignedPanel && !isCurrentUserAssignedJudge
+              ? `Usted no forma parte del panel asignado para calificar esta ronda.`
+              : !hasAssignedPanel && currentUser.role === 'judge'
+              ? `Panel de jueces no configurado para esta ronda.`
+              : currentUserVote
               ? currentUserVote.approved
                 ? `Has registrado tu dictamen: Conforme con el podio final.`
                 : `Has solicitado debate: El Juez ${currentUser.name} quiere debatir acerca del podio final de calificación, puestos 1, 2 y 3.`
@@ -504,31 +810,33 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 w-full md:w-auto">
-          <button
-            onClick={() => handleVoteSubmit(true)}
-            className={`flex-1 md:flex-none px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-              currentUserVote?.approved
-                ? 'bg-emerald-500 text-slate-950 ring-2 ring-emerald-400 font-black'
-                : 'bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-700/50'
-            }`}
-          >
-            <ThumbsUp className="w-3.5 h-3.5" />
-            <span>Estoy Conforme</span>
-          </button>
+        {((currentUser.role === 'judge' && isCurrentUserAssignedJudge) || isAdminOrSuper) && (
+          <div className="flex items-center gap-2 w-full md:w-auto">
+            <button
+              onClick={() => handleVoteSubmit(true)}
+              className={`flex-1 md:flex-none px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                currentUserVote?.approved
+                  ? 'bg-emerald-500 text-slate-950 ring-2 ring-emerald-400 font-black'
+                  : 'bg-emerald-950/60 hover:bg-emerald-900/60 text-emerald-300 border border-emerald-700/50'
+              }`}
+            >
+              <ThumbsUp className="w-3.5 h-3.5" />
+              <span>Estoy Conforme</span>
+            </button>
 
-          <button
-            onClick={() => setShowNotesInput(true)}
-            className={`flex-1 md:flex-none px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
-              currentUserVote && !currentUserVote.approved
-                ? 'bg-rose-500 text-slate-950 ring-2 ring-rose-400 font-black'
-                : 'bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 border border-rose-700/50'
-            }`}
-          >
-            <ThumbsDown className="w-3.5 h-3.5" />
-            <span>En Desacuerdo / Debate</span>
-          </button>
-        </div>
+            <button
+              onClick={() => setShowNotesInput(true)}
+              className={`flex-1 md:flex-none px-4 py-2.5 rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+                currentUserVote && !currentUserVote.approved
+                  ? 'bg-rose-500 text-slate-950 ring-2 ring-rose-400 font-black'
+                  : 'bg-rose-950/60 hover:bg-rose-900/60 text-rose-300 border border-rose-700/50'
+              }`}
+            >
+              <ThumbsDown className="w-3.5 h-3.5" />
+              <span>En Desacuerdo / Debate</span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Centered Modal: Solicitar Debate sobre el Podio Final (Puestos 1, 2 y 3) */}
@@ -610,17 +918,203 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
         </div>
       )}
 
+      {/* Centered Modal: Registrar Resolución Humana del Jurado */}
+      {showTieResolutionModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/80 backdrop-blur-sm overflow-y-auto">
+          <div className="relative w-full max-w-lg mx-auto my-auto bg-slate-900 border-2 border-emerald-500/50 rounded-3xl p-4 sm:p-6 shadow-2xl text-slate-100 flex flex-col ring-2 ring-emerald-500/20 max-h-[92vh] overflow-y-auto">
+            <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-800">
+              <div className="flex items-center gap-3">
+                <div className="w-10 h-10 rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center shrink-0 shadow-md">
+                  <FileCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block">
+                    Acta Oficial del Jurado
+                  </span>
+                  <h3 className="text-base sm:text-lg font-black text-white leading-tight">
+                    Registrar Resolución Humana de Empate
+                  </h3>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setShowTieResolutionModal(false)}
+                className="p-1.5 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800 transition"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="my-3 space-y-3">
+              {/* Method selection */}
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1.5">
+                  Método de Resolución Adoptado por los Jueces:
+                </label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setResolutionMethod('jury_deliberation')}
+                    className={`p-3 rounded-xl text-left border text-xs font-bold transition ${
+                      resolutionMethod === 'jury_deliberation'
+                        ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200 ring-1 ring-emerald-400'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    <span>Deliberación por Consenso</span>
+                    <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                      Acuerdo técnico entre los jurados del panel
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setResolutionMethod('tie_breaker_round')}
+                    className={`p-3 rounded-xl text-left border text-xs font-bold transition ${
+                      resolutionMethod === 'tie_breaker_round'
+                        ? 'bg-emerald-950/80 border-emerald-500 text-emerald-200 ring-1 ring-emerald-400'
+                        : 'bg-slate-950 border-slate-800 text-slate-400 hover:border-slate-700'
+                    }`}
+                  >
+                    <span>Ronda de Desempate en Tarima</span>
+                    <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                      Evaluación de presentación en vivo
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Participating judges selection */}
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Jueces Participantes en la Decisión:
+                </label>
+                <div className="p-2.5 rounded-xl bg-slate-950 border border-slate-800 max-h-32 overflow-y-auto space-y-1.5">
+                  {(hasAssignedPanel ? assignedJudges : users.filter((u) => u.role === 'judge')).map((j) => {
+                    const isChecked = resolutionParticipatingJudges.includes(j.id);
+                    return (
+                      <label key={j.id} className="flex items-center gap-2 text-xs text-slate-200 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={isChecked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setResolutionParticipatingJudges([...resolutionParticipatingJudges, j.id]);
+                            } else {
+                              setResolutionParticipatingJudges(resolutionParticipatingJudges.filter((id) => id !== j.id));
+                            }
+                          }}
+                          className="rounded-sm border-slate-700 bg-slate-900 text-emerald-500 focus:ring-0"
+                        />
+                        <span>{j.name}</span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Ranking assignments for tied dancers */}
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Puestos Resueltos por el Jurado para los Participantes Empatados:
+                </label>
+                <div className="space-y-2">
+                  {Array.from(new Set(tieDetectionResult.ties.flatMap((t) => t.participantIds))).map((pId) => {
+                    const dancer = dancers.find((d) => d.id === pId);
+                    return (
+                      <div key={pId} className="flex items-center justify-between p-2.5 rounded-xl bg-slate-950 border border-slate-800 text-xs">
+                        <span className="font-bold text-white truncate max-w-[220px]">
+                          {dancer?.name || pId}
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-slate-400 text-[11px]">Puesto asignado:</span>
+                          <select
+                            value={resolutionCustomRanks[pId] || 1}
+                            onChange={(e) => {
+                              const val = parseInt(e.target.value, 10);
+                              setResolutionCustomRanks({ ...resolutionCustomRanks, [pId]: val });
+                            }}
+                            className="px-2 py-1 bg-slate-900 border border-slate-700 rounded-lg text-xs font-mono font-bold text-amber-300"
+                          >
+                            {[1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((num) => (
+                              <option key={num} value={num}>
+                                {num}°
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Justification text */}
+              <div>
+                <label className="text-xs font-bold text-slate-300 block mb-1">
+                  Justificación Técnica y Observaciones del Jurado:
+                </label>
+                <textarea
+                  value={resolutionJustification}
+                  onChange={(e) => setResolutionJustification(e.target.value)}
+                  placeholder="Documente aquí la justificación de la decisión tomada por el jurado en tarima (ej. mayor dominio rítmico observado en la deliberación)..."
+                  rows={3}
+                  className="w-full p-3 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white placeholder-slate-500 focus:outline-hidden focus:border-emerald-400 resize-none"
+                />
+              </div>
+
+              {resolutionError && (
+                <div
+                  role="alert"
+                  className="p-3 rounded-xl bg-red-950/60 border border-red-800 text-xs text-red-200"
+                >
+                  {resolutionError}
+                </div>
+              )}
+            </div>
+
+            <div className="flex flex-col sm:flex-row items-center gap-2 pt-2 border-t border-slate-800">
+              <button
+                type="button"
+                onClick={() => setShowTieResolutionModal(false)}
+                className="w-full sm:flex-1 py-2.5 px-4 rounded-xl bg-slate-800 hover:bg-slate-750 text-slate-300 font-bold text-xs transition"
+              >
+                Cancelar
+              </button>
+
+              <button
+                type="button"
+                disabled={
+                  savingResolution ||
+                  !resolutionJustification.trim() ||
+                  resolutionParticipatingJudges.length === 0
+                }
+                onClick={handleSaveResolution}
+                className="w-full sm:flex-1 py-2.5 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 disabled:cursor-not-allowed text-slate-950 font-black text-xs transition shadow-lg"
+              >
+                {savingResolution ? 'Guardando…' : 'Guardar Resolución Oficial'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Main Tab Content */}
       {activeTab === 'podium' ? (
         <div>
-          {rankedResults.length === 0 ? (
+          {rankedResults.length === 0 || roundResultsSummary.evaluatedCount === 0 || !hasAssignedPanel ? (
             <div className="text-center py-12 bg-slate-900 border border-slate-800 rounded-3xl">
               <Layers className="w-8 h-8 text-slate-600 mx-auto mb-2" />
               <p className="text-sm font-semibold text-slate-300">
-                Aún no hay calificaciones registradas para esta modalidad.
+                {!hasAssignedPanel
+                  ? 'No hay un panel de jueces asignado a esta modalidad.'
+                  : 'Aún no hay calificaciones registradas para esta modalidad.'}
               </p>
               <p className="text-xs text-slate-500 mt-1">
-                Los jueces deben ingresar a la pestaña "Calificar" para emitir sus puntuaciones.
+                {!hasAssignedPanel
+                  ? 'Asigne jueces a la modalidad en la configuración para computar el podio oficial.'
+                  : 'Los jueces deben ingresar a la pestaña "Calificar" para emitir sus puntuaciones.'}
               </p>
             </div>
           ) : (
@@ -628,15 +1122,15 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
               {/* Top 3 Visual Olympic Podium Cards */}
               <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-8">
                 {/* 2nd Place (Silver) */}
-                {rankedResults[1] && (
+                {rankedResults[1] && rankedResults[1].rank > 0 && rankedResults[1].isPodium ? (
                   <div className="order-2 md:order-1 p-5 rounded-3xl bg-slate-900 border-2 border-slate-400/40 relative flex flex-col justify-between shadow-lg">
                     <div>
                       <div className="flex items-center justify-between mb-2">
                         <span className="flex items-center gap-1.5 text-xs font-bold text-slate-300 bg-slate-800 px-2.5 py-1 rounded-full border border-slate-600">
                           <Medal className="w-3.5 h-3.5 text-slate-300" />
-                          2° LUGAR - PLATA
+                          {rankedResults[1].isTied ? `PUESTO ${rankedResults[1].rank} (EMPATE)` : '2° LUGAR - PLATA'}
                         </span>
-                        {!isSalsaMode && rankedResults[1].dancer.bibNumber && (
+                        {usesBibNumber && rankedResults[1].dancer.bibNumber && (
                           <span className="text-xs font-mono font-bold text-amber-400">
                             #{rankedResults[1].dancer.bibNumber}
                           </span>
@@ -644,6 +1138,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                       </div>
                       <h3 className="text-lg font-bold text-white mt-1">
                         {rankedResults[1].dancer.name}
+                        {rankedResults[1].isTied && (
+                          <span className="ml-2 text-xs font-bold text-amber-400 bg-amber-950/80 px-2 py-0.5 rounded-md border border-amber-700/60 inline-block align-middle">
+                            Empatado
+                          </span>
+                        )}
                       </h3>
                       <p className="text-xs text-slate-400">
                         {rankedResults[1].dancer.studioOrCountry || 'Independiente'}
@@ -667,18 +1166,24 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                       </div>
                     </div>
                   </div>
+                ) : (
+                  <div className="order-2 md:order-1 p-5 rounded-3xl bg-slate-900/40 border border-dashed border-slate-800 relative flex flex-col items-center justify-center text-center min-h-[220px]">
+                    <Medal className="w-8 h-8 text-slate-600 mb-2 opacity-50" />
+                    <span className="text-xs font-bold text-slate-400">2° Lugar - Plata</span>
+                    <span className="text-[11px] text-slate-500 mt-1">Pendiente de calificación</span>
+                  </div>
                 )}
 
                 {/* 1st Place (Gold - Hero Champion) */}
-                {rankedResults[0] && (
+                {rankedResults[0] && rankedResults[0].rank > 0 && rankedResults[0].isPodium ? (
                   <div className="order-1 md:order-2 p-6 rounded-3xl bg-gradient-to-b from-amber-500/15 via-slate-900 to-slate-900 border-2 border-amber-400 relative flex flex-col justify-between shadow-2xl shadow-amber-500/10 md:-translate-y-2">
                     <div>
                       <div className="flex items-center justify-between mb-2">
                         <span className="flex items-center gap-1.5 text-xs font-black text-slate-950 bg-amber-400 px-3 py-1 rounded-full shadow-md">
                           <Crown className="w-4 h-4 fill-slate-950" />
-                          1° LUGAR - CAMPEÓN ORO
+                          {rankedResults[0].isTied ? `PUESTO ${rankedResults[0].rank} (EMPATE)` : '1° LUGAR - CAMPEÓN ORO'}
                         </span>
-                        {!isSalsaMode && rankedResults[0].dancer.bibNumber && (
+                        {usesBibNumber && rankedResults[0].dancer.bibNumber && (
                           <span className="text-sm font-mono font-black text-amber-400">
                             #{rankedResults[0].dancer.bibNumber}
                           </span>
@@ -686,6 +1191,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                       </div>
                       <h3 className="text-xl sm:text-2xl font-black text-white mt-2">
                         {rankedResults[0].dancer.name}
+                        {rankedResults[0].isTied && (
+                          <span className="ml-2 text-xs font-bold text-amber-400 bg-amber-950/80 px-2 py-0.5 rounded-md border border-amber-700/60 inline-block align-middle">
+                            Empatado
+                          </span>
+                        )}
                       </h3>
                       <p className="text-xs text-amber-200/80 font-medium">
                         {rankedResults[0].dancer.studioOrCountry || 'Independiente'}
@@ -709,18 +1219,24 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                       </div>
                     </div>
                   </div>
+                ) : (
+                  <div className="order-1 md:order-2 p-6 rounded-3xl bg-slate-900/40 border border-dashed border-amber-500/30 relative flex flex-col items-center justify-center text-center min-h-[240px]">
+                    <Crown className="w-10 h-10 text-amber-500/40 mb-2" />
+                    <span className="text-sm font-black text-amber-400/70">1° Lugar - Campeón Oro</span>
+                    <span className="text-xs text-slate-500 mt-1">Pendiente de calificación</span>
+                  </div>
                 )}
 
                 {/* 3rd Place (Bronze) */}
-                {rankedResults[2] && (
+                {rankedResults[2] && rankedResults[2].rank > 0 && rankedResults[2].isPodium ? (
                   <div className="order-3 p-5 rounded-3xl bg-slate-900 border-2 border-amber-700/50 relative flex flex-col justify-between shadow-lg">
                     <div>
                       <div className="flex items-center justify-between mb-2">
                         <span className="flex items-center gap-1.5 text-xs font-bold text-amber-400 bg-amber-950/60 px-2.5 py-1 rounded-full border border-amber-700/60">
                           <Medal className="w-3.5 h-3.5 text-amber-600" />
-                          3° LUGAR - BRONCE
+                          {rankedResults[2].isTied ? `PUESTO ${rankedResults[2].rank} (EMPATE)` : '3° LUGAR - BRONCE'}
                         </span>
-                        {!isSalsaMode && rankedResults[2].dancer.bibNumber && (
+                        {usesBibNumber && rankedResults[2].dancer.bibNumber && (
                           <span className="text-xs font-mono font-bold text-amber-400">
                             #{rankedResults[2].dancer.bibNumber}
                           </span>
@@ -728,6 +1244,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                       </div>
                       <h3 className="text-lg font-bold text-white mt-1">
                         {rankedResults[2].dancer.name}
+                        {rankedResults[2].isTied && (
+                          <span className="ml-2 text-xs font-bold text-amber-400 bg-amber-950/80 px-2 py-0.5 rounded-md border border-amber-700/60 inline-block align-middle">
+                            Empatado
+                          </span>
+                        )}
                       </h3>
                       <p className="text-xs text-slate-400">
                         {rankedResults[2].dancer.studioOrCountry || 'Independiente'}
@@ -751,20 +1272,29 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                       </div>
                     </div>
                   </div>
+                ) : (
+                  <div className="order-3 p-5 rounded-3xl bg-slate-900/40 border border-dashed border-slate-800 relative flex flex-col items-center justify-center text-center min-h-[220px]">
+                    <Medal className="w-8 h-8 text-amber-800/40 mb-2" />
+                    <span className="text-xs font-bold text-amber-600/70">3° Lugar - Bronce</span>
+                    <span className="text-[11px] text-slate-500 mt-1">Pendiente de calificación</span>
+                  </div>
                 )}
               </div>
 
-              {/* 7 Official Recognitions (Positions 4 to 10) */}
-              <div className="mb-8">
+              {/* Official Recognitions (Positions 4 to lastAwardedRank) */}
+              {tieDetectionResult.lastAwardedRank > 3 && (
+                <div className="mb-8">
                 <div className="flex items-center gap-2 mb-3">
                   <Medal className="w-4 h-4 text-slate-400" />
                   <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wider">
-                    Cuadro de Honor & 7 Reconocimientos Oficiales (Top 4 al 10)
+                    Cuadro de Honor & Reconocimientos Oficiales (Top 4 al {tieDetectionResult.lastAwardedRank > 10 ? tieDetectionResult.lastAwardedRank : 10})
                   </h3>
                 </div>
 
                 <div className="space-y-2">
-                  {rankedResults.slice(3, 10).map((item) => {
+                  {rankedResults
+                    .filter((item) => !item.didNotShow && item.rank > 3 && item.isRecognition)
+                    .map((item) => {
                     const isExpanded = expandedDancerId === item.dancer.id;
 
                     return (
@@ -777,18 +1307,23 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                           onClick={() => setExpandedDancerId(isExpanded ? null : item.dancer.id)}
                         >
                           <div className="flex items-center gap-3">
-                            <span className="w-8 h-8 rounded-xl bg-slate-800 text-slate-300 font-mono font-bold text-sm flex items-center justify-center shrink-0">
+                            <span className="min-w-8 h-8 px-1.5 rounded-xl bg-slate-800 text-slate-300 font-mono font-bold text-sm flex items-center justify-center shrink-0">
                               #{item.rank}
                             </span>
                             <div>
                               <div className="flex items-center gap-2">
-                                {!isSalsaMode && item.dancer.bibNumber && item.dancer.bibNumber.trim() !== '' && (
+                                {usesBibNumber && item.dancer.bibNumber && item.dancer.bibNumber.trim() !== '' && (
                                   <span className="text-xs font-mono text-amber-400">
                                     Dorsal #{item.dancer.bibNumber}
                                   </span>
                                 )}
-                                <h4 className="text-sm font-bold text-white">
-                                  {item.dancer.name}
+                                <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
+                                  <span>{item.dancer.name}</span>
+                                  {item.isTied && (
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/60 text-amber-300 text-[10px] font-bold">
+                                      Empatado
+                                    </span>
+                                  )}
                                 </h4>
                               </div>
                               <p className="text-[11px] text-slate-400">
@@ -845,13 +1380,60 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                     );
                   })}
 
-                  {rankedResults.filter((r) => !r.didNotShow).length <= 3 && (
+                  {rankedResults.filter((item) => !item.didNotShow && item.rank > 3 && item.isRecognition).length === 0 && (
                     <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800/50 text-xs text-slate-500 text-center">
-                      No hay suficientes participantes registrados para llenar las 7 posiciones de reconocimiento adicionales.
+                      No hay participantes adicionales en el cuadro de honor para esta ronda.
                     </div>
                   )}
                 </div>
               </div>
+            )}
+
+              {/* Participantes en espera de calificación */}
+              {rankedResults.some((r) => !r.didNotShow && r.judgeCount === 0) && (
+                <div className="mb-8 pt-4 border-t border-slate-800">
+                  <div className="flex items-center gap-2 mb-3">
+                    <Layers className="w-4 h-4 text-slate-400" />
+                    <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wider">
+                      Participantes pendientes de calificación ({rankedResults.filter((r) => !r.didNotShow && r.judgeCount === 0).length})
+                    </h3>
+                  </div>
+                  <div className="space-y-2">
+                    {rankedResults
+                      .filter((item) => !item.didNotShow && item.judgeCount === 0)
+                      .map((item) => (
+                        <div
+                          key={item.dancer.id}
+                          className="rounded-2xl bg-slate-900/60 border border-slate-800 p-4 flex items-center justify-between gap-3"
+                        >
+                          <div className="flex items-center gap-3">
+                            <span className="w-8 h-8 rounded-xl bg-slate-800 text-slate-400 font-mono text-xs flex items-center justify-center shrink-0">
+                              -
+                            </span>
+                            <div>
+                              <div className="flex items-center gap-2">
+                                {usesBibNumber && item.dancer.bibNumber && item.dancer.bibNumber.trim() !== '' && (
+                                  <span className="text-xs font-mono text-slate-400">
+                                    Dorsal #{item.dancer.bibNumber}
+                                  </span>
+                                )}
+                                <h4 className="text-sm font-bold text-slate-300">
+                                  {item.dancer.name}
+                                </h4>
+                              </div>
+                              <p className="text-[11px] text-slate-500">
+                                {item.dancer.studioOrCountry || 'Independiente'}
+                              </p>
+                            </div>
+                          </div>
+                          <span className="px-3 py-1 rounded-full bg-slate-800 text-slate-400 text-xs font-medium">
+                            En espera del jurado
+                          </span>
+                        </div>
+                      ))}
+                  </div>
+                </div>
+              )}
 
               {/* Participants that did not show up (Puntaje 0 - No se presentó) */}
               {rankedResults.some((r) => r.didNotShow) && (

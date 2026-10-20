@@ -3,6 +3,7 @@
   "name": "Calificador de Danza Pro",
   "short_name": "DanzaJuez",
   "description": "Sistema profesional de calificación para jueces y jurados de danza con podio en vivo y debate.",
+  "lang": "es",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
@@ -11,15 +12,21 @@
   "theme_color": "#090d16",
   "icons": [
     {
-      "src": "/icon.svg",
-      "sizes": "192x192 512x512",
-      "type": "image/svg+xml",
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
       "purpose": "any"
     },
     {
-      "src": "/icon.svg",
+      "src": "/icon-512.png",
       "sizes": "512x512",
-      "type": "image/svg+xml",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512-maskable.png",
+      "sizes": "512x512",
+      "type": "image/png",
       "purpose": "maskable"
     }
   ]

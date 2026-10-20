@@ -37,7 +37,7 @@ export const NotificationToast: React.FC = () => {
   if (notifications.length === 0) return null;
 
   return (
-    <div className="fixed top-16 left-3 right-3 sm:left-auto sm:right-4 z-50 flex flex-col gap-2 max-w-sm w-auto pointer-events-none">
+    <div className="fixed top-28 sm:top-20 left-3 right-3 sm:left-auto sm:right-4 z-50 flex flex-col gap-2 max-w-sm w-auto pointer-events-none">
       {notifications.map((n) => {
         const isAdminAnnouncement = n.type === 'admin_announcement';
         const isVote = n.type === 'vote';
@@ -90,7 +90,7 @@ export const NotificationToast: React.FC = () => {
                   <p className="text-xs text-slate-200 leading-snug line-clamp-3">
                     {n.message}
                   </p>
-                  <span className="text-[10px] text-slate-500 mt-1 block font-mono">
+                  <span className="text-[10px] text-slate-400 mt-1 block font-mono">
                     {new Date(n.timestamp).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',
@@ -101,9 +101,11 @@ export const NotificationToast: React.FC = () => {
               </div>
 
               <button
+                type="button"
                 onClick={() => handleDismiss(n.id)}
-                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0"
+                className="p-1 rounded-lg text-slate-400 hover:text-white hover:bg-slate-800 transition shrink-0 min-h-11 min-w-11 sm:min-h-0 sm:min-w-0 flex items-center justify-center focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
                 title="Cerrar notificación"
+                aria-label="Cerrar notificación"
               >
                 <X className="w-4 h-4" />
               </button>

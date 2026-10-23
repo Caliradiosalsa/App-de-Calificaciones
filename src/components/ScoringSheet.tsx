@@ -14,6 +14,8 @@ import {
   isDancerOfficiallyAbsent,
   isBibNumberEnabled,
   ScoreReviewRequest,
+  PenaltyDefinition,
+  INITIAL_PENALTY_DEFINITIONS,
 } from '../types/scoring';
 import {
   parseFlexibleDecimal,
@@ -56,21 +58,28 @@ import { api, ScoreConflictError, type ScoreConflictPayload } from '../services/
 import { ScoreConflictDialog } from './ScoreConflictDialog';
 import { QuickDancerDropdown } from './QuickDancerDropdown';
 import { sanitizeFilename } from '../utils/exportFormatter';
+import { findScoreIndex, isScoreInRound } from '../services/roundScope';
+import type { Round } from '../types/domain';
 
 interface ScoringSheetProps {
   category: Category;
   modality: Modality;
+  rounds?: Round[];
+  roundId?: string;
   competition?: CompetitionSettings;
   dancers: Dancer[];
   criteria: Criterion[];
+  penaltyDefinitions?: PenaltyDefinition[];
+  effectiveMinPenalty?: number;
   currentUser: User;
   existingScores: ScoreSubmission[];
   scoreReviewRequests?: ScoreReviewRequest[];
   judgeActiveDancers?: Record<string, JudgeActivePresence>;
   isDurableStorage?: boolean;
-  onSetActiveDancer?: (dancerId: string, dancerName: string) => Promise<void>;
+  onSetActiveDancer?: (dancerId: string, dancerName: string, roundId?: string) => Promise<void>;
   onSubmitScore: (submission: {
     dancerId: string;
+    roundId?: string;
     judgeId: string;
     judgeName: string;
     criteriaScores: Record<string, number>;
@@ -82,7 +91,7 @@ interface ScoringSheetProps {
     expectedRevision?: number;
     resolvesConflict?: boolean;
   }) => Promise<void>;
-  onMarkAbsent?: (dancerId: string) => Promise<void>;
+  onMarkAbsent?: (dancerId: string, roundId?: string) => Promise<void>;
   onGoToPodium: () => void;
   onBackToCategories: () => void;
 }
@@ -107,9 +116,13 @@ export const CRITERION_QUICK_INCREMENTS: readonly QuickIncrementOption[] = [
 export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   category,
   modality,
+  rounds,
+  roundId,
   competition,
   dancers,
   criteria,
+  penaltyDefinitions,
+  effectiveMinPenalty,
   currentUser,
   existingScores,
   scoreReviewRequests = [],
@@ -121,6 +134,21 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   onGoToPodium,
   onBackToCategories,
 }) => {
+  const currentRound = rounds?.find((round) => round.id === roundId);
+  const scoreMatchesCurrentRound = (score: ScoreSubmission) =>
+    roundId
+      ? isScoreInRound(score, currentRound, rounds)
+      : !score.roundId;
+  const findCurrentRoundScore = (scores: ScoreSubmission[], dancerId: string, judgeId: string) => {
+    const index = findScoreIndex(
+      scores,
+      { roundId, dancerId, judgeId },
+      rounds,
+      category.id
+    );
+    return index >= 0 ? scores[index] : undefined;
+  };
+
   const activeCriteria = useMemo(() => criteria.filter((c) => c.active), [criteria]);
 
   const isBibAllowed = useMemo(() => {
@@ -238,19 +266,20 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   // Check if current dancer has already been scored by this judge
   const existingScoreForDancer = useMemo(() => {
     if (!currentDancer) return null;
-    return existingScores.find(
-      (s) => s.dancerId === currentDancer.id && s.judgeId === currentUser.id
-    );
-  }, [currentDancer, existingScores, currentUser.id]);
+    return findCurrentRoundScore(existingScores, currentDancer.id, currentUser.id) || null;
+  }, [currentDancer, existingScores, currentUser.id, roundId, rounds, category.id]);
 
   // --- DOBLE SEGURO ANTI-ERRORES: CONSENSO EN TIEMPO REAL ENTRE JUECES ---
   // Evaluaciones de los demás jueces para el artista actualmente en pantalla
   const otherJudgesScoresForCurrent = useMemo(() => {
     if (!currentDancer) return [];
     return existingScores.filter(
-      (s) => s.dancerId === currentDancer.id && s.judgeId !== currentUser.id
+      (s) =>
+        s.dancerId === currentDancer.id &&
+        s.judgeId !== currentUser.id &&
+        scoreMatchesCurrentRound(s)
     );
-  }, [existingScores, currentDancer, currentUser.id]);
+  }, [existingScores, currentDancer, currentUser.id, roundId, currentRound, rounds]);
 
   // Jueces que ya marcaron a este participante como "NO SE PRESENTÓ"
   const otherJudgesWhoMarkedAbsent = useMemo(() => {
@@ -271,13 +300,14 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const lastBroadcastDancerIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (currentDancer && currentDancer.id !== lastBroadcastDancerIdRef.current) {
-      lastBroadcastDancerIdRef.current = currentDancer.id;
+    const presenceKey = currentDancer ? `${roundId || 'legacy'}:${currentDancer.id}` : null;
+    if (currentDancer && presenceKey !== lastBroadcastDancerIdRef.current) {
+      lastBroadcastDancerIdRef.current = presenceKey;
       if (onSetActiveDancerRef.current) {
-        onSetActiveDancerRef.current(currentDancer.id, currentDancer.name).catch(() => {});
+        onSetActiveDancerRef.current(currentDancer.id, currentDancer.name, roundId).catch(() => {});
       }
     }
-  }, [currentDancer?.id]);
+  }, [currentDancer?.id, roundId]);
 
   // Estado del Modal de Alerta Doble Seguro
   const [doubleSafetyAlert, setDoubleSafetyAlert] = useState<{
@@ -386,7 +416,8 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     }
 
     const val = parsed.value;
-    const validation = validatePenalty(val, effectiveMaxPenalty);
+    const minP = effectiveMinPenalty !== undefined ? effectiveMinPenalty : MIN_PENALTY;
+    const validation = validatePenalty(val, effectiveMaxPenalty, minP);
     if (!validation.valid) {
       return {
         val,
@@ -413,7 +444,15 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
       valid: true,
       error: null,
     };
-  }, [rawPenalty, criteriaAverage, minScore, effectiveMaxPenalty]);
+  }, [rawPenalty, criteriaAverage, minScore, effectiveMaxPenalty, effectiveMinPenalty]);
+
+  // Preajustes rápidos de penalización derivados dinámicamente del catálogo efectivo
+  const quickPenalties = useMemo(() => {
+    const catalog = penaltyDefinitions !== undefined ? penaltyDefinitions : INITIAL_PENALTY_DEFINITIONS;
+    return catalog
+      .filter((p) => p.active !== false && (p.isQuickAction || p.quickApply) && p.deduction <= effectiveMaxPenalty)
+      .sort((a, b) => (a.displayOrder ?? 0) - (b.displayOrder ?? 0));
+  }, [penaltyDefinitions, effectiveMaxPenalty]);
 
   // Net final score strictly based on criteriaAverage - penalty (not artificially elevated)
   const finalNetScore = useMemo(() => {
@@ -492,6 +531,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     try {
       await onSubmitScore({
         dancerId: currentDancer.id,
+        roundId,
         judgeId: currentUser.id,
         judgeName: currentUser.name,
         criteriaScores: parsedScores.scoresMap,
@@ -537,12 +577,17 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
       const targetDancerId = scoreConflict?.dancerId || currentDancer?.id;
       if (!targetDancerId) return;
 
-      await api.discardRejectedScore(targetDancerId, currentUser.id);
+      await api.discardRejectedScore(targetDancerId, currentUser.id, scoreConflict?.roundId || roundId);
 
       const serverScore =
         api
           .getState()
-          .scores.find((s) => s.dancerId === targetDancerId && s.judgeId === currentUser.id) || null;
+          .scores.find(
+            (s) =>
+              s.dancerId === targetDancerId &&
+              s.judgeId === currentUser.id &&
+              scoreMatchesCurrentRound(s)
+          ) || null;
 
       // Los campos se rellenan con lo que responde el servidor, no con lo que había
       // escrito el juez: es justamente eso lo que se acaba de descartar.
@@ -581,6 +626,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
     try {
       await onSubmitScore({
         dancerId: currentDancer.id,
+        roundId,
         judgeId: currentUser.id,
         judgeName: currentUser.name,
         criteriaScores: parsedScores.scoresMap,
@@ -613,7 +659,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
     try {
       if (onMarkAbsent) {
-        await onMarkAbsent(dancerId);
+        await onMarkAbsent(dancerId, roundId);
       } else {
         const zeroScores: Record<string, number> = {};
         activeCriteria.forEach((c) => {
@@ -621,6 +667,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
         });
         await onSubmitScore({
           dancerId,
+          roundId,
           judgeId: currentUser.id,
           judgeName: currentUser.name,
           criteriaScores: zeroScores,
@@ -648,7 +695,12 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
     // Conflict Check: did other judges give valid scores (> 0) to this dancer?
     const otherValidScores = existingScores.filter(
-      (s) => s.dancerId === dancerId && s.judgeId !== currentUser.id && !s.didNotShow && s.finalScore > 0
+      (s) =>
+        s.dancerId === dancerId &&
+        s.judgeId !== currentUser.id &&
+        scoreMatchesCurrentRound(s) &&
+        !s.didNotShow &&
+        s.finalScore > 0
     );
 
     if (otherValidScores.length > 0) {
@@ -668,7 +720,11 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
     // Other judges who marked absent
     const otherAbsentScores = existingScores.filter(
-      (s) => s.dancerId === dancerId && s.judgeId !== currentUser.id && s.didNotShow
+      (s) =>
+        s.dancerId === dancerId &&
+        s.judgeId !== currentUser.id &&
+        scoreMatchesCurrentRound(s) &&
+        s.didNotShow
     );
 
     // Active other judges in this round
@@ -784,7 +840,11 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
     // 2. Check if other judges already marked target as "No se presentó"
     const othersMarkedTargetAbsent = existingScores.filter(
-      (s) => s.dancerId === target.id && s.judgeId !== currentUser.id && s.didNotShow
+      (s) =>
+        s.dancerId === target.id &&
+        s.judgeId !== currentUser.id &&
+        scoreMatchesCurrentRound(s) &&
+        s.didNotShow
     );
 
     if (othersMarkedTargetAbsent.length > 0) {
@@ -842,14 +902,14 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const scoredDancerIds = useMemo(() => {
     return new Set(
       existingScores
-        .filter((s) => s.judgeId === currentUser.id)
+        .filter((s) => s.judgeId === currentUser.id && scoreMatchesCurrentRound(s))
         .map((s) => s.dancerId)
     );
-  }, [existingScores, currentUser.id]);
+  }, [existingScores, currentUser.id, roundId, currentRound, rounds]);
 
   const totalScoredByJudge = dancers.filter((d) => scoredDancerIds.has(d.id)).length;
   const totalAbsentByJudge = dancers.filter((d) => {
-    const s = existingScores.find((score) => score.dancerId === d.id && score.judgeId === currentUser.id);
+    const s = findCurrentRoundScore(existingScores, d.id, currentUser.id);
     return isDancerOfficiallyAbsent(d) || Boolean(s?.didNotShow);
   }).length;
 
@@ -869,9 +929,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
   const summaryDancerRows = useMemo(() => {
     return dancers
       .map((d, index) => {
-        const score = existingScores.find(
-          (s) => s.dancerId === d.id && s.judgeId === currentUser.id
-        );
+        const score = findCurrentRoundScore(existingScores, d.id, currentUser.id);
         const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
         const isScored = !isAbsent && score !== undefined;
         return {
@@ -896,18 +954,17 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
           (row.dancer.studioOrCountry && row.dancer.studioOrCountry.toLowerCase().includes(q))
         );
       });
-  }, [dancers, existingScores, currentUser.id, summaryFilter, summarySearch]);
+  }, [dancers, existingScores, currentUser.id, summaryFilter, summarySearch, roundId, rounds, category.id]);
 
   // Export judge summary to Excel
   const exportJudgeSummaryToExcel = async () => {
     const rows = dancers.map((d, idx) => {
-      const score = existingScores.find(
-        (s) => s.dancerId === d.id && s.judgeId === currentUser.id
-      );
+      const score = findCurrentRoundScore(existingScores, d.id, currentUser.id);
       const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
 
       const rowData: Record<string, any> = {
         'Turno': idx + 1,
+        'Ronda': roundId || 'Sin ronda (legacy)',
         'Artista / Grupo': d.name,
         'Academia / Escuela': d.studioOrCountry || 'Independiente',
         'Estado': isAbsent
@@ -989,7 +1046,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
           <div className="text-center truncate px-2 min-w-0 flex-1">
             <span className="text-slate-400 font-medium text-xs">
-              {category.name} <span className="text-slate-600">/</span>{' '}
+              {category.name} <span className="text-slate-400">/</span>{' '}
             </span>
             <span className="text-white font-bold text-xs truncate">
               {modality.name}
@@ -1016,7 +1073,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
           >
             <FileText className="w-3.5 h-3.5 shrink-0 text-amber-400" />
             <span className="truncate">Resumen</span>
-            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black shrink-0">
+            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-xs font-black shrink-0">
               {totalScoredByJudge}/{dancers.length}
             </span>
           </button>
@@ -1060,6 +1117,8 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
           selectedIndex={selectedDancerIndex}
           onSelectDancer={requestChangeDancer}
           existingScores={existingScores}
+          rounds={rounds}
+          roundId={roundId}
           currentUserId={currentUser.id}
           onMarkAbsent={handleMarkDidNotShowWithSafety}
           showDorsal={showDorsal}
@@ -1189,7 +1248,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               <div>
                 <h4 className="font-black text-white text-xs sm:text-sm flex items-center gap-2">
                   <span>¡Alerta de Jurado! Otros jueces marcaron: NO SE PRESENTÓ</span>
-                  <span className="px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-[10px] font-bold">
+                  <span className="px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-xs font-bold">
                     {otherJudgesWhoMarkedAbsent.length} {otherJudgesWhoMarkedAbsent.length === 1 ? 'juez' : 'jueces'}
                   </span>
                 </h4>
@@ -1275,13 +1334,13 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                         : 'border-slate-700 bg-slate-950 text-amber-400 focus:border-amber-400 focus:ring-1 focus:ring-amber-400'
                     }`}
                   />
-                  <span className="text-[10px] text-slate-500 font-mono">pts</span>
+                  <span className="text-xs text-slate-400 font-mono">pts</span>
                 </div>
               </div>
 
               {/* Direct Quick Presets Bar */}
               <div className="flex items-center gap-1 overflow-x-auto py-1 scrollbar-none mb-2">
-                <span className="text-[10px] text-slate-500 mr-1 shrink-0 font-medium">Nota rápida:</span>
+                <span className="text-xs text-slate-400 mr-1 shrink-0 font-medium">Nota rápida:</span>
                 {(maxScore <= 10
                   ? [5.0, 5.5, 6.0, 6.5, 7.0, 7.5, 8.0, 8.5, 9.0, 9.5, 10.0]
                   : [
@@ -1322,7 +1381,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                       key={step.label}
                       type="button"
                       onClick={() => adjustScore(criterion.id, step.val)}
-                      className="w-full h-11 min-h-[44px] px-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-[10px] sm:text-[11px] font-mono font-bold transition active:scale-95 border border-slate-700/80 flex items-center justify-center focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
+                      className="w-full h-11 min-h-[44px] px-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-amber-400 text-xs sm:text-[11px] font-mono font-bold transition active:scale-95 border border-slate-700/80 flex items-center justify-center focus-visible:ring-2 focus-visible:ring-amber-400 focus-visible:outline-hidden"
                       title={`Sumar ${step.val.toFixed(2)} puntos`}
                       aria-label={`Sumar ${step.val.toFixed(2)} puntos a ${criterion.name}`}
                     >
@@ -1355,7 +1414,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             <p className="text-xs text-amber-200/70 mt-0.5">
               {effectiveMaxPenalty > 0 ? (
                 <>
-                  Rango reglamentario de <strong>{MIN_PENALTY.toFixed(2)} a {effectiveMaxPenalty.toFixed(2)}</strong> (admite punto o coma). Se descuenta de la nota final.
+                  Rango reglamentario de <strong>{(effectiveMinPenalty !== undefined ? effectiveMinPenalty : MIN_PENALTY).toFixed(2)} a {effectiveMaxPenalty.toFixed(2)}</strong> (admite punto o coma). Se descuenta de la nota final.
                 </>
               ) : (
                 <>Penalizaciones deshabilitadas para esta ronda (límite máximo 0.00).</>
@@ -1380,7 +1439,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   : 'border-slate-700 bg-slate-950 text-slate-300 focus:border-amber-400'
               }`}
             />
-            <span className="absolute right-3 top-2.5 text-xs text-slate-500 font-mono">
+            <span className="absolute right-3 top-2.5 text-xs text-slate-400 font-mono">
               pts
             </span>
           </div>
@@ -1413,33 +1472,24 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
         )}
 
         {/* Quick Penalty Presets */}
-        {effectiveMaxPenalty >= 0.3 && (
+        {quickPenalties.length > 0 && (
           <div className="flex flex-wrap items-center gap-1.5 pt-2 border-t border-amber-500/20">
-            <span className="text-[11px] text-amber-400/80 mr-1 font-medium">Preajustes comunes:</span>
-            {[
-              { val: 0.3, label: '-0.3 (Tiempo leve)', reason: 'Exceso/defecto leve de tiempo' },
-              { val: 0.5, label: '-0.5 (Caída de objeto)', reason: 'Caída de utilería o accesorio' },
-              { val: 1.0, label: '-1.0 (Caída/Falta)', reason: 'Caída de bailarín / falta técnica' },
-              { val: 1.5, label: '-1.5 (Vestuario)', reason: 'Falta al código de vestuario' },
-              { val: 2.0, label: '-2.0 (Elemento prohibido)', reason: 'Acrobacia o elemento no permitido' },
-              { val: 3.0, label: '-3.0 (Máxima)', reason: 'Infracción reglamentaria grave' },
-            ]
-              .filter((preset) => preset.val <= effectiveMaxPenalty)
-              .map((preset) => (
-                <button
-                  key={preset.val}
-                  type="button"
-                  onClick={() => setQuickPenalty(preset.val, preset.reason)}
-                  className={`px-2.5 py-1 text-xs font-mono font-medium rounded-xl transition active:scale-95 ${
-                    rawPenalty === formatScore(preset.val)
-                      ? 'bg-amber-400 text-slate-950 font-bold'
-                      : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/30'
-                  }`}
-                >
-              {preset.label}
-            </button>
-          ))}
-        </div>
+            <span className="text-[11px] text-amber-400/80 mr-1 font-medium">Preajustes reglamentarios:</span>
+            {quickPenalties.map((preset) => (
+              <button
+                key={preset.id || preset.code}
+                type="button"
+                onClick={() => setQuickPenalty(preset.deduction, preset.description || preset.name)}
+                className={`px-2.5 py-1 text-xs font-mono font-medium rounded-xl transition active:scale-95 ${
+                  rawPenalty === formatScore(preset.deduction)
+                    ? 'bg-amber-400 text-slate-950 font-bold'
+                    : 'bg-slate-900 hover:bg-slate-800 text-amber-300 border border-amber-500/30'
+                }`}
+              >
+                -{formatScore(preset.deduction)} ({preset.name})
+              </button>
+            ))}
+          </div>
         )}
       </div>
 
@@ -1450,7 +1500,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
           <div className="flex items-center justify-between gap-1.5 sm:gap-4 bg-slate-900/90 border border-slate-800/90 rounded-2xl px-2.5 py-2 sm:px-4 sm:py-2.5 shadow-inner min-w-0 w-full">
             <div className="flex items-center gap-2 sm:gap-5 min-w-0 truncate">
               <div className="min-w-0 truncate">
-                <span className="text-[9px] sm:text-xs text-slate-400 uppercase tracking-wider font-semibold block truncate">
+                <span className="text-xs sm:text-xs text-slate-400 uppercase tracking-wider font-semibold block truncate">
                   Promedio Base ({activeCriteria.length})
                 </span>
                 <span className="text-xs sm:text-lg font-mono font-bold text-slate-200 block">
@@ -1460,7 +1510,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
               {parsedPenalty.valid && parsedPenalty.val > 0 && (
                 <div className="pl-2 sm:pl-3 border-l border-slate-800 min-w-0 truncate">
-                  <span className="text-[9px] sm:text-xs text-amber-400 uppercase tracking-wider font-semibold block truncate">
+                  <span className="text-xs sm:text-xs text-amber-400 uppercase tracking-wider font-semibold block truncate">
                     Deducción
                   </span>
                   <span className="text-xs sm:text-lg font-mono font-bold text-amber-400 block">
@@ -1471,7 +1521,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             </div>
 
             <div className="pl-2 sm:pl-3 border-l-2 border-amber-400/80 text-right shrink-0">
-              <span className="text-[9px] sm:text-xs text-amber-400 uppercase tracking-wider font-black block truncate">
+              <span className="text-xs sm:text-xs text-amber-400 uppercase tracking-wider font-black block truncate">
                 Puntaje Neto Final
               </span>
               <span className="text-base sm:text-2xl font-mono font-black text-white leading-tight block">
@@ -1661,7 +1711,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               <button
                 type="button"
                 onClick={() => setShowConfirmModal(false)}
-                className="flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 active:bg-slate-750 text-slate-200 hover:text-white font-bold text-xs tracking-wide transition border border-slate-700/60 focus:outline-none focus:ring-2 focus:ring-slate-400"
+                className="flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-slate-800 hover:bg-slate-700 active:bg-slate-750 text-slate-200 hover:text-white font-bold text-xs tracking-wide transition border border-slate-700/60 focus:outline-hidden focus:ring-2 focus:ring-slate-400"
               >
                 Volver a Revisar
               </button>
@@ -1670,7 +1720,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 type="button"
                 disabled={isSubmitting}
                 onClick={handleConfirmSubmit}
-                className="flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 active:bg-amber-500 text-slate-950 font-black text-xs sm:text-sm tracking-wide shadow-md transition flex items-center justify-center gap-1.5 focus:outline-none focus:ring-2 focus:ring-amber-300 focus:ring-offset-2 focus:ring-offset-slate-900 disabled:opacity-50 disabled:cursor-not-allowed"
+                className="flex-1 min-h-[44px] py-3 px-4 rounded-2xl bg-amber-400 hover:bg-amber-300 active:bg-amber-500 text-slate-950 font-black text-xs sm:text-sm tracking-wide shadow-md transition flex items-center justify-center gap-1.5 focus:outline-hidden focus:ring-2 focus:ring-amber-300 focus:ring-offset-2 focus:ring-offset-slate-900 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 <CheckCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{isSubmitting ? 'Guardando...' : 'Confirmar Envío'}</span>
@@ -1722,9 +1772,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               ) : (
                 upcomingFiveDancers.map((dancer, relativeIdx) => {
                   const absoluteIdx = selectedDancerIndex + 1 + relativeIdx;
-                  const dancerScore = existingScores.find(
-                    (s) => s.dancerId === dancer.id && s.judgeId === currentUser.id
-                  );
+                  const dancerScore = findCurrentRoundScore(existingScores, dancer.id, currentUser.id);
                   const isAbsent = isDancerOfficiallyAbsent(dancer) || Boolean(dancerScore?.didNotShow);
                   const isScored = !isAbsent && dancerScore !== undefined;
 
@@ -1752,7 +1800,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                             {dancer.studioOrCountry || 'Artista Independiente'}
                           </p>
                           {showDorsal && (
-                            <span className="text-[10px] text-slate-500 font-mono">
+                            <span className="text-xs text-slate-400 font-mono">
                               Dorsal #{dancer.bibNumber}
                             </span>
                           )}
@@ -1890,9 +1938,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             <div className="flex-1 overflow-y-auto space-y-1.5 pr-1">
               {filteredPickerDancers.map((d) => {
                 const globalIndex = dancers.findIndex((orig) => orig.id === d.id);
-                const score = existingScores.find(
-                  (s) => s.dancerId === d.id && s.judgeId === currentUser.id
-                );
+                const score = findCurrentRoundScore(existingScores, d.id, currentUser.id);
                 const isCurrent = globalIndex === selectedDancerIndex;
                 const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
                 const isScored = !isAbsent && score !== undefined;
@@ -1930,15 +1976,15 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
                     <div className="shrink-0 flex items-center gap-1.5">
                       {isAbsent ? (
-                        <span className="text-[10px] font-bold text-rose-400 bg-rose-950 px-2 py-0.5 rounded-full border border-rose-800">
+                        <span className="text-xs font-bold text-rose-400 bg-rose-950 px-2 py-0.5 rounded-full border border-rose-800">
                           No se presentó
                         </span>
                       ) : isScored ? (
-                        <span className="text-[10px] font-mono font-bold text-emerald-400 bg-emerald-950 px-2 py-0.5 rounded-full border border-emerald-800">
+                        <span className="text-xs font-mono font-bold text-emerald-400 bg-emerald-950 px-2 py-0.5 rounded-full border border-emerald-800">
                           {formatScore(score.finalScore)} pts
                         </span>
                       ) : (
-                        <span className="text-[10px] font-semibold text-slate-500 bg-slate-800 px-2 py-0.5 rounded-full">
+                        <span className="text-xs font-semibold text-slate-400 bg-slate-800 px-2 py-0.5 rounded-full">
                           Pendiente
                         </span>
                       )}
@@ -1965,7 +2011,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   </h3>
                 </div>
                 <p className="text-xs text-slate-400 mt-0.5">
-                  {category.name} <span className="text-slate-600">/</span> {modality.name} · Evaluador:{' '}
+                  {category.name} <span className="text-slate-400">/</span> {modality.name} · Evaluador:{' '}
                   <span className="text-amber-400 font-semibold">{currentUser.name}</span>
                 </p>
               </div>
@@ -1995,7 +2041,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             {/* Quick Stats & Progress */}
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 mb-4">
               <div className="p-3 rounded-2xl bg-slate-950 border border-slate-800 text-center">
-                <span className="text-[10px] text-slate-400 uppercase tracking-wider block">
+                <span className="text-xs text-slate-400 uppercase tracking-wider block">
                   Total Artistas
                 </span>
                 <span className="text-lg font-black text-white font-mono">
@@ -2003,7 +2049,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 </span>
               </div>
               <div className="p-3 rounded-2xl bg-emerald-950/30 border border-emerald-800/40 text-center">
-                <span className="text-[10px] text-emerald-400 uppercase tracking-wider block">
+                <span className="text-xs text-emerald-400 uppercase tracking-wider block">
                   Calificados
                 </span>
                 <span className="text-lg font-black text-emerald-300 font-mono">
@@ -2011,7 +2057,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 </span>
               </div>
               <div className="p-3 rounded-2xl bg-amber-950/30 border border-amber-800/40 text-center">
-                <span className="text-[10px] text-amber-400 uppercase tracking-wider block">
+                <span className="text-xs text-amber-400 uppercase tracking-wider block">
                   Pendientes
                 </span>
                 <span className="text-lg font-black text-amber-300 font-mono">
@@ -2019,7 +2065,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                 </span>
               </div>
               <div className="p-3 rounded-2xl bg-rose-950/30 border border-rose-800/40 text-center">
-                <span className="text-[10px] text-rose-400 uppercase tracking-wider block">
+                <span className="text-xs text-rose-400 uppercase tracking-wider block">
                   No se presentaron
                 </span>
                 <span className="text-lg font-black text-rose-300 font-mono">
@@ -2056,7 +2102,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
               </div>
 
               <div className="relative w-full sm:w-60">
-                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-500" />
+                <Search className="w-3.5 h-3.5 absolute left-3 top-2.5 text-slate-400" />
                 <input
                   type="text"
                   placeholder="Buscar participante..."
@@ -2109,13 +2155,13 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
                       <td className="py-3 px-3 text-center font-mono">
                         {row.isAbsent ? (
-                          <span className="text-slate-600">-</span>
+                          <span className="text-slate-400">-</span>
                         ) : row.score && row.score.penalty > 0 ? (
                           <span className="text-amber-400 font-bold">
                             -{formatScore(row.score.penalty)}
                           </span>
                         ) : (
-                          <span className="text-slate-600">-</span>
+                          <span className="text-slate-400">-</span>
                         )}
                       </td>
 
@@ -2127,23 +2173,23 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                             {formatScore(row.score.finalScore)}
                           </span>
                         ) : (
-                          <span className="text-slate-600">-</span>
+                          <span className="text-slate-400">-</span>
                         )}
                       </td>
 
                       <td className="py-3 px-3 text-center">
                         {row.isAbsent ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-[10px] font-bold">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-xs font-bold">
                             <UserX className="w-3 h-3" />
                             No se presentó
                           </span>
                         ) : row.score ? (
-                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 text-[10px] font-bold">
+                          <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs font-bold">
                             <Check className="w-3 h-3" />
                             Calificado
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-[10px] font-medium">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-xs font-medium">
                             Pendiente
                           </span>
                         )}
@@ -2276,7 +2322,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   <ShieldAlert className="w-6 h-6" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-amber-400 block">
+                  <span className="text-xs font-bold uppercase tracking-wider text-amber-400 block">
                     Doble Validación de Participante
                   </span>
                   <h3 className="text-base sm:text-lg font-black text-white leading-tight">
@@ -2302,7 +2348,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
             {/* Target Dancer Info Box */}
             <div className="p-3.5 my-3 rounded-2xl bg-slate-950 border border-slate-800 text-center">
-              <span className="text-[10px] text-slate-500 uppercase tracking-wider block">
+              <span className="text-xs text-slate-400 uppercase tracking-wider block">
                 Participante a marcar como NO SE PRESENTÓ:
               </span>
               <span className="text-base sm:text-lg font-black text-rose-400 block mt-0.5">
@@ -2372,7 +2418,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                     {doubleSafetyAlert.consensusDancer && (
                       <div className="p-2.5 rounded-xl bg-slate-900 border border-amber-500/30 flex items-center justify-between gap-2">
                         <div>
-                          <span className="text-[10px] text-slate-400 block">Artista que evalúan los demás:</span>
+                          <span className="text-xs text-slate-400 block">Artista que evalúan los demás:</span>
                           <span className="font-black text-white text-sm block">
                             {doubleSafetyAlert.consensusDancer.name}
                           </span>
@@ -2577,7 +2623,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
 
       {/* Success feedback toast */}
       {showSuccessToast && (
-        <div className="fixed top-16 right-4 z-50 bg-emerald-500 text-slate-950 font-bold px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 animate-bounce text-xs">
+        <div className="fixed top-16 right-4 z-50 bg-emerald-500 text-slate-950 font-bold px-4 py-2.5 rounded-2xl shadow-xl flex items-center gap-2 animate-in fade-in slide-in-from-top-2 duration-300 text-xs">
           <CheckCircle className="w-4 h-4" />
           <span>¡Calificación enviada y confirmada con éxito!</span>
         </div>
@@ -2678,7 +2724,7 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
             <div className="p-3.5 rounded-2xl bg-slate-950 border border-slate-800 space-y-2 text-xs">
               <div className="grid grid-cols-2 gap-2 pb-2 border-b border-slate-800/80">
                 <div>
-                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Participante</span>
+                  <span className="text-xs text-slate-400 uppercase font-semibold block">Participante</span>
                   <span className="font-bold text-white text-sm block truncate">{reviewTargetDancer.name}</span>
                   {reviewTargetDancer.bibNumber && (
                     <span className="text-[11px] text-amber-400 font-mono font-bold block">
@@ -2687,12 +2733,12 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   )}
                 </div>
                 <div className="text-right">
-                  <span className="text-[10px] text-slate-400 uppercase font-semibold block">Calificación Actual</span>
+                  <span className="text-xs text-slate-400 uppercase font-semibold block">Calificación Actual</span>
                   <span className="font-mono font-black text-amber-400 text-base block">
                     {formatScore(reviewTargetScore.finalScore)} pts
                   </span>
                   {reviewTargetScore.penalty > 0 && (
-                    <span className="text-[10px] text-rose-400 font-mono block">
+                    <span className="text-xs text-rose-400 font-mono block">
                       (Deducción: -{formatScore(reviewTargetScore.penalty)})
                     </span>
                   )}
@@ -2732,9 +2778,9 @@ export const ScoringSheet: React.FC<ScoringSheetProps> = ({
                   if (reviewError) setReviewError(null);
                 }}
                 placeholder="Explica qué criterio o valor requiere corrección y la justificación correspondiente..."
-                className="w-full px-3 py-2.5 rounded-2xl bg-slate-950 border border-slate-700 text-slate-100 text-xs placeholder:text-slate-600 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-sky-500 resize-none transition"
+                className="w-full px-3 py-2.5 rounded-2xl bg-slate-950 border border-slate-700 text-slate-100 text-xs placeholder:text-slate-400 focus:outline-hidden focus:ring-2 focus:ring-sky-500 focus:border-sky-500 resize-none transition"
               />
-              <span className="text-[10px] text-slate-400 block mt-1">
+              <span className="text-xs text-slate-400 block mt-1">
                 Campo obligatorio. La mesa de control leerá este motivo antes de autorizar o rechazar la revisión.
               </span>
             </div>

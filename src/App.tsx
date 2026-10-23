@@ -419,7 +419,7 @@ export default function App() {
               {activePanelConvocations.length > 0 && (
                 <div
                   role="alert"
-                  className="bg-slate-900 border-l-2 border-red-500/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                  className="bg-slate-900 border-l border-slate-700 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                 >
                   <div className="flex items-start sm:items-center gap-2.5 text-xs text-white">
                     <span className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0 mt-1 sm:mt-0 animate-ping" aria-hidden="true" />
@@ -488,7 +488,7 @@ export default function App() {
               {activeDebateVotes.length > 0 && (
                 <div
                   role="alert"
-                  className="bg-slate-900 border-l-2 border-rose-500/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                  className="bg-slate-900 border-l border-slate-700 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                 >
                   <div className="flex items-start sm:items-center gap-2.5 text-xs text-white">
                     <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0 mt-1 sm:mt-0 animate-ping" aria-hidden="true" />
@@ -565,7 +565,7 @@ export default function App() {
               {pendingReviewRequests.length > 0 && (
                 <div
                   role="alert"
-                  className="bg-slate-900 border-l-2 border-sky-500/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                  className="bg-slate-900 border-l border-slate-700 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                 >
                   <div className="flex items-start sm:items-center gap-2.5 text-xs text-white">
                     <span className="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0 mt-1 sm:mt-0 animate-ping" aria-hidden="true" />
@@ -600,7 +600,7 @@ export default function App() {
                 provisionalTieAlerts.length > 0 && (
                   <div
                     role="alert"
-                    className="bg-slate-900 border-l-2 border-amber-400/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                    className="bg-slate-900 border-l border-slate-700 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                   >
                     <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-100">
                       <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black text-xs tracking-wider uppercase shrink-0">

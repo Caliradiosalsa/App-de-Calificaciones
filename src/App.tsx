@@ -15,11 +15,14 @@ import {
   AppDatabaseState,
   CompetitionSettings,
   getEffectiveMinScore,
+  getEffectivePenaltyDefinitions,
   isDancerOfficiallyAbsent,
   ScoreReviewRequest,
 } from './types/scoring';
 import { FileText, Check, X, AlertTriangle, Clock } from 'lucide-react';
 import { api } from './services/api';
+import { resolveEffectiveRoundPanel } from './services/judgePanelEngine';
+import { isLegacyDefaultRound, resolveScoringRound } from './services/roundScope';
 import {
   detectProvisionalTies,
   ProvisionalTieAlertItem,
@@ -82,6 +85,17 @@ export default function App() {
   const activeDebateVotes = dbState.podiumVotes.filter((v) => {
     if (v.approved) return false;
     if (dbState.dismissedDebateVoteIds?.includes(v.id)) return false;
+    if (!v.roundId) {
+      const matchingRounds = (dbState.rounds || []).filter(
+        (round) => `${round.categoryId || ''}_${round.modalityId}` === v.roundKey
+      );
+      if (
+        matchingRounds.length > 0 &&
+        !matchingRounds.some((round) => isLegacyDefaultRound(round, dbState.rounds))
+      ) {
+        return false;
+      }
+    }
     if (!v.timestamp) return true;
     const voteAgeMs = currentTime - new Date(v.timestamp).getTime();
     return voteAgeMs < 30000;
@@ -97,52 +111,64 @@ export default function App() {
 
     for (const cat of dbState.categories) {
       for (const mod of cat.modalities) {
-        // Si no hay panel configurado, no invente un total de jueces ni genere alertas
-        const assignedJudgeIds = mod.assignedJudgeIds;
-        if (!Array.isArray(assignedJudgeIds) || assignedJudgeIds.length === 0) {
-          continue;
-        }
-
-        if (mod.roundType !== 'final') continue;
-
-        const roundDancers = dbState.dancers.filter(
-          (d) => d.categoryId === cat.id && d.modalityId === mod.id
+        const modalityRounds = (dbState.rounds || []).filter(
+          (round) =>
+            round.modalityId === mod.id &&
+            (!round.categoryId || round.categoryId === cat.id)
         );
-        const assignedJudgeCount = assignedJudgeIds.length;
+        const finalRounds = modalityRounds.filter((round) => round.type === 'final');
+        const resultRounds = finalRounds.length > 0
+          ? finalRounds
+          : mod.roundType === 'final'
+            ? [undefined]
+            : [];
 
-        const summary = calculateRoundResults({
-          category: cat,
-          modality: mod,
-          dancers: dbState.dancers,
-          scores: dbState.scores,
-          competition: dbState.competition,
-          options: {
-            applyTieResolution: false,
-          },
-        });
+        for (const round of resultRounds) {
+          const roundPanel = round
+            ? resolveEffectiveRoundPanel(round.id, dbState).panel.assignedJudgeIds
+            : resolveEffectiveRoundPanel(mod.id, dbState).panel.assignedJudgeIds;
+          if (!Array.isArray(roundPanel) || roundPanel.length === 0) continue;
 
-        const scoredDancers = summary.rankedResults
-          .filter((item) => !item.didNotShow && item.judgeCount > 0)
-          .map((item) => ({
-            participantId: item.dancer.id,
-            participantName: item.dancer.name,
-            finalScore: item.finalNetScore,
-            scoredJudgeCount: item.judgeCount,
-            assignedJudgeCount,
-          }));
-
-        if (scoredDancers.length >= 2) {
-          const modAlerts = detectProvisionalTies(scoredDancers, {
-            roundType: mod.roundType,
-            additionalMedalists: mod.additionalMedalists,
-            roundKey: `${cat.id}_${mod.id}`,
-            categoryId: cat.id,
-            categoryName: cat.name,
-            modalityId: mod.id,
-            modalityName: mod.name,
-            assignedJudgeCount,
+          const assignedJudgeCount = roundPanel.length;
+          const summary = calculateRoundResults({
+            category: cat,
+            modality: mod,
+            dancers: dbState.dancers,
+            scores: dbState.scores,
+            competition: dbState.competition,
+            judgePanel: roundPanel,
+            roundId: round?.id,
+            roundType: round?.type ?? mod.roundType,
+            options: {
+              applyTieResolution: false,
+              includeLegacyUnscopedScores: !round || isLegacyDefaultRound(round, dbState.rounds),
+            },
           });
-          alerts.push(...modAlerts);
+
+          const scoredDancers = summary.rankedResults
+            .filter((item) => !item.didNotShow && item.judgeCount > 0)
+            .map((item) => ({
+              participantId: item.dancer.id,
+              participantName: item.dancer.name,
+              finalScore: item.finalNetScore,
+              scoredJudgeCount: item.judgeCount,
+              assignedJudgeCount,
+            }));
+
+          if (scoredDancers.length >= 2) {
+            const roundType = round?.type || mod.roundType;
+            const modAlerts = detectProvisionalTies(scoredDancers, {
+              roundType,
+              additionalMedalists: mod.additionalMedalists,
+              roundKey: round?.id || `${cat.id}_${mod.id}`,
+              categoryId: cat.id,
+              categoryName: cat.name,
+              modalityId: mod.id,
+              modalityName: round ? `${mod.name} · ${round.name}` : mod.name,
+              assignedJudgeCount,
+            });
+            alerts.push(...modAlerts);
+          }
         }
       }
     }
@@ -185,18 +211,32 @@ export default function App() {
       shouldNotifyJudgeOfConvocation(msg, currentUser, dbState.categories, {
         now: currentTime,
         dismissedIds: dismissedConvocationMsgIds,
+        rounds: dbState.rounds,
+        roundSnapshots: dbState.roundSnapshots,
       })
     );
-  }, [currentUser, dbState.debateMessages, dbState.categories, dismissedConvocationMsgIds, currentTime]);
+  }, [
+    currentUser,
+    dbState.debateMessages,
+    dbState.categories,
+    dbState.rounds,
+    dbState.roundSnapshots,
+    dismissedConvocationMsgIds,
+    currentTime,
+  ]);
 
   const notifiedConvocationIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     activePanelConvocations.forEach((conv) => {
       if (!notifiedConvocationIdsRef.current.has(conv.id)) {
         notifiedConvocationIdsRef.current.add(conv.id);
-        const [cId, mId] = conv.roundKey.split('_');
-        const cat = dbState.categories.find((c) => c.id === cId);
-        const mod = cat?.modalities.find((m) => m.id === mId);
+        const round = dbState.rounds?.find((item) => item.id === conv.roundId);
+        const cat = dbState.categories.find(
+          (item) => item.id === (round?.categoryId || dbState.categories.find((candidate) =>
+            candidate.modalities.some((modality) => modality.id === round?.modalityId)
+          )?.id)
+        );
+        const mod = cat?.modalities.find((item) => item.id === round?.modalityId);
         notificationService.notify(
           '🚨 Mesa de Debate Convocada (Panel Asignado)',
           `El Juez ${conv.userName} convoca formalmente al panel asignado para deliberar sobre el empate en ${cat?.name || ''} - ${mod?.name || ''}.`,
@@ -204,7 +244,7 @@ export default function App() {
         );
       }
     });
-  }, [activePanelConvocations, dbState.categories]);
+  }, [activePanelConvocations, dbState.categories, dbState.rounds]);
 
   // Subscribe to live state updates from ApiService
   useEffect(() => {
@@ -286,6 +326,9 @@ export default function App() {
   const activeModality =
     activeCategory?.modalities.find((m) => m.id === selectedModalityId) ||
     activeCategory?.modalities[0];
+  const activeScoringRound = activeCategory && activeModality
+    ? resolveScoringRound(dbState, activeModality.id, undefined, activeCategory.id).round
+    : undefined;
 
   // Round name label for header
   const selectedRoundName =
@@ -298,9 +341,26 @@ export default function App() {
     (d) => d.categoryId === activeCategory?.id && d.modalityId === activeModality?.id
   );
 
+  // Dynamic penalties catalog and policy for active modality
+  const effectivePenalties = useMemo(() => {
+    return getEffectivePenaltyDefinitions(dbState, activeModality?.id);
+  }, [dbState, activeModality?.id]);
+
+  const effectiveMinPenalty = useMemo(() => {
+    if (dbState.rulesetVersions && dbState.rulesetVersions.length > 0) {
+      const round = dbState.rounds?.find((r) => r.modalityId === activeModality?.id);
+      const rvId = round?.rulesetVersionId || dbState.editions?.[0]?.activeRulesetVersionId;
+      const rv = dbState.rulesetVersions.find((r) => r.id === rvId);
+      if (rv?.penaltyPolicy?.minPenalty !== undefined) {
+        return rv.penaltyPolicy.minPenalty;
+      }
+    }
+    return undefined;
+  }, [dbState, activeModality?.id]);
+
   // Stable callback for active dancer presence
   const handleSetActiveDancer = useCallback(
-    async (dancerId: string, dancerName: string) => {
+    async (dancerId: string, dancerName: string, roundId?: string) => {
       if (!currentUser || !activeCategory || !activeModality) return;
       await api.setJudgeActiveDancer(
         currentUser.id,
@@ -308,7 +368,8 @@ export default function App() {
         dancerId,
         dancerName,
         activeCategory.id,
-        activeModality.id
+        activeModality.id,
+        roundId
       );
     },
     [currentUser?.id, currentUser?.name, activeCategory?.id, activeModality?.id]
@@ -358,7 +419,7 @@ export default function App() {
               {activePanelConvocations.length > 0 && (
                 <div
                   role="alert"
-                  className="bg-slate-900 border-l-4 border-red-500 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                  className="bg-slate-900 border-l-2 border-red-500/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                 >
                   <div className="flex items-start sm:items-center gap-2.5 text-xs text-white">
                     <span className="w-2.5 h-2.5 rounded-full bg-red-500 shrink-0 mt-1 sm:mt-0 animate-ping" aria-hidden="true" />
@@ -367,9 +428,13 @@ export default function App() {
                         🚨 Convocatoria Panel Asignado:
                       </span>
                       {activePanelConvocations.map((cMsg) => {
-                        const [cId, mId] = cMsg.roundKey.split('_');
-                        const cat = dbState.categories.find((c) => c.id === cId);
-                        const mod = cat?.modalities.find((m) => m.id === mId);
+                        const round = dbState.rounds?.find((item) => item.id === cMsg.roundId);
+                        const cat = dbState.categories.find(
+                          (item) => item.id === (round?.categoryId || dbState.categories.find((candidate) =>
+                            candidate.modalities.some((modality) => modality.id === round?.modalityId)
+                          )?.id)
+                        );
+                        const mod = cat?.modalities.find((item) => item.id === round?.modalityId);
                         return (
                           <span key={cMsg.id} className="text-xs text-slate-100 font-medium">
                             El Juez <strong className="text-amber-300 font-bold">{cMsg.userName}</strong> convoca al panel asignado para deliberar sobre el empate en{' '}
@@ -386,10 +451,15 @@ export default function App() {
                       onClick={() => {
                         const first = activePanelConvocations[0];
                         if (first) {
-                          const [cId, mId] = first.roundKey.split('_');
-                          if (cId && mId) {
-                            setSelectedCategoryId(cId);
-                            setSelectedModalityId(mId);
+                          const round = dbState.rounds?.find((item) => item.id === first.roundId);
+                          const cat = dbState.categories.find(
+                            (item) => item.id === (round?.categoryId || dbState.categories.find((candidate) =>
+                              candidate.modalities.some((modality) => modality.id === round?.modalityId)
+                            )?.id)
+                          );
+                          if (cat && round) {
+                            setSelectedCategoryId(cat.id);
+                            setSelectedModalityId(round.modalityId);
                           }
                         }
                         setActiveTab('podium');
@@ -418,7 +488,7 @@ export default function App() {
               {activeDebateVotes.length > 0 && (
                 <div
                   role="alert"
-                  className="bg-slate-900 border-l-4 border-rose-500 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                  className="bg-slate-900 border-l-2 border-rose-500/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                 >
                   <div className="flex items-start sm:items-center gap-2.5 text-xs text-white">
                     <span className="w-2.5 h-2.5 rounded-full bg-rose-500 shrink-0 mt-1 sm:mt-0 animate-ping" aria-hidden="true" />
@@ -451,10 +521,21 @@ export default function App() {
                       onClick={() => {
                         const activeDisagreedVote = activeDebateVotes[0];
                         if (activeDisagreedVote) {
-                          const [catId, modId] = activeDisagreedVote.roundKey.split('_');
-                          if (catId && modId) {
-                            setSelectedCategoryId(catId);
-                            setSelectedModalityId(modId);
+                          const round = dbState.rounds?.find(
+                            (item) => item.id === activeDisagreedVote.roundId
+                          );
+                          const category = dbState.categories.find((item) =>
+                            round
+                              ? item.id === round.categoryId ||
+                                (!round.categoryId &&
+                                  item.modalities.some((modality) => modality.id === round.modalityId))
+                              : `${item.id}_${item.modalities.find((modality) =>
+                                  activeDisagreedVote.roundKey === `${item.id}_${modality.id}`
+                                )?.id}` === activeDisagreedVote.roundKey
+                          );
+                          if (round && category) {
+                            setSelectedCategoryId(category.id);
+                            setSelectedModalityId(round.modalityId);
                           }
                         }
                         setActiveTab('podium');
@@ -484,7 +565,7 @@ export default function App() {
               {pendingReviewRequests.length > 0 && (
                 <div
                   role="alert"
-                  className="bg-slate-900 border-l-4 border-sky-500 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                  className="bg-slate-900 border-l-2 border-sky-500/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                 >
                   <div className="flex items-start sm:items-center gap-2.5 text-xs text-white">
                     <span className="w-2.5 h-2.5 rounded-full bg-sky-400 shrink-0 mt-1 sm:mt-0 animate-ping" aria-hidden="true" />
@@ -519,10 +600,10 @@ export default function App() {
                 provisionalTieAlerts.length > 0 && (
                   <div
                     role="alert"
-                    className="bg-slate-900 border-l-4 border-amber-400 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
+                    className="bg-slate-900 border-l-2 border-amber-400/60 border-y border-r border-slate-800 p-3 rounded-xl flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-sm"
                   >
                     <div className="flex items-start sm:items-center gap-2.5 text-xs text-amber-100">
-                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black text-[10px] tracking-wider uppercase shrink-0">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-500/40 font-black text-xs tracking-wider uppercase shrink-0">
                         PROVISIONAL
                       </span>
                       <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-2">
@@ -582,6 +663,7 @@ export default function App() {
             categories={dbState.categories}
             dancers={dbState.dancers}
             scores={dbState.scores}
+            rounds={dbState.rounds}
             currentUser={currentUser}
             onSelectRound={handleSelectRound}
             selectedCategoryId={selectedCategoryId}
@@ -593,9 +675,13 @@ export default function App() {
           <ScoringSheet
             category={activeCategory}
             modality={activeModality}
+            rounds={dbState.rounds}
+            roundId={activeScoringRound?.id}
             competition={dbState.competition}
             dancers={activeDancers}
             criteria={dbState.criteria}
+            penaltyDefinitions={effectivePenalties}
+            effectiveMinPenalty={effectiveMinPenalty}
             currentUser={currentUser}
             existingScores={dbState.scores}
             scoreReviewRequests={dbState.scoreReviewRequests || []}
@@ -605,9 +691,16 @@ export default function App() {
             onSubmitScore={async (sub) => {
               await api.submitScore(sub);
             }}
-            onMarkAbsent={async (dancerId) => {
+            onMarkAbsent={async (dancerId, roundId) => {
               const activeCritIds = dbState.criteria.filter((c) => c.active).map((c) => c.id);
-              await api.markDancerAbsent(dancerId, currentUser.id, currentUser.name, activeCritIds);
+              await api.markDancerAbsent(
+                dancerId,
+                currentUser.id,
+                currentUser.name,
+                activeCritIds,
+                undefined,
+                roundId
+              );
             }}
             onGoToPodium={() => setActiveTab('podium')}
             onBackToCategories={() => setActiveTab('categories')}
@@ -618,24 +711,28 @@ export default function App() {
           <PodiumView
             categories={dbState.categories}
             dancers={dbState.dancers}
+            rounds={dbState.rounds}
+            roundSnapshots={dbState.roundSnapshots}
             scores={dbState.scores}
             users={dbState.users}
             podiumVotes={dbState.podiumVotes}
             debateMessages={dbState.debateMessages}
             currentUser={currentUser}
             competition={dbState.competition}
-            onVote={async (approved, notes) => {
+            onVote={async (approved, notes, roundId) => {
               await api.submitPodiumVote({
                 roundKey: `${activeCategory.id}_${activeModality.id}`,
+                ...(roundId ? { roundId } : {}),
                 judgeId: currentUser.id,
                 judgeName: currentUser.name,
                 approved,
                 notes,
               });
             }}
-            onSendMessage={async (text, isConvocation) => {
+            onSendMessage={async (text, isConvocation, roundId) => {
               await api.sendDebateMessage({
                 roundKey: `${activeCategory.id}_${activeModality.id}`,
+                ...(roundId ? { roundId } : {}),
                 userId: currentUser.id,
                 userName: currentUser.name,
                 userRole: currentUser.role,
@@ -650,8 +747,12 @@ export default function App() {
               setSelectedModalityId(modId);
             }}
             tieResolutions={dbState.tieResolutions}
-            onSaveTieResolution={async (res) => {
-              await api.submitTieResolution(`${activeCategory.id}_${activeModality.id}`, res);
+            onSaveTieResolution={async (res, roundId) => {
+              await api.submitTieResolution(
+                `${activeCategory.id}_${activeModality.id}`,
+                res,
+                roundId
+              );
             }}
             onOpenExportCenter={() => setIsExportCenterOpen(true)}
           />
@@ -733,6 +834,8 @@ export default function App() {
           categories={dbState.categories}
           dancers={dbState.dancers}
           scores={dbState.scores}
+          rounds={dbState.rounds}
+          roundSnapshots={dbState.roundSnapshots}
           competition={dbState.competition}
           tieResolutions={dbState.tieResolutions}
           currentUser={currentUser}
@@ -770,9 +873,9 @@ export default function App() {
             <div className="flex-1 overflow-y-auto space-y-3 pr-1">
               {pendingReviewRequests.length === 0 ? (
                 <div className="text-center py-12 text-slate-400 space-y-2">
-                  <Clock className="w-10 h-10 mx-auto text-slate-600" />
+                  <Clock className="w-10 h-10 mx-auto text-slate-400" />
                   <p className="font-semibold text-sm">No hay solicitudes de revisión pendientes</p>
-                  <p className="text-xs text-slate-500">Todas las solicitudes han sido resueltas o atendidas.</p>
+                  <p className="text-xs text-slate-400">Todas las solicitudes han sido resueltas o atendidas.</p>
                 </div>
               ) : (
                 pendingReviewRequests.map((req) => {
@@ -801,9 +904,9 @@ export default function App() {
                         </div>
 
                         <div className="text-left sm:text-right">
-                          <span className="text-[10px] text-slate-400 uppercase tracking-wider block">Juez Solicitante</span>
+                          <span className="text-xs text-slate-400 uppercase tracking-wider block">Juez Solicitante</span>
                           <span className="text-xs font-bold text-amber-300 block">{req.judgeName}</span>
-                          <span className="text-[10px] text-slate-500 font-mono block">
+                          <span className="text-xs text-slate-400 font-mono block">
                             {new Date(req.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                           </span>
                         </div>
@@ -819,7 +922,7 @@ export default function App() {
 
                       {/* Motivo indicado por el juez */}
                       <div className="p-3 rounded-xl bg-slate-900/50 border border-slate-800 text-xs">
-                        <span className="text-[10px] text-slate-400 uppercase font-bold block mb-1">
+                        <span className="text-xs text-slate-400 uppercase font-bold block mb-1">
                           Motivo / Justificación del Juez:
                         </span>
                         <p className="text-slate-200 whitespace-pre-wrap">{req.reason}</p>

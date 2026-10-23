@@ -241,7 +241,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
           <div>
             <h2 className="text-lg font-black text-white tracking-tight flex items-center gap-2">
               <span>Auditoría y Log de Penalizaciones</span>
-              <span className="px-2 py-0.5 rounded-full bg-rose-950/70 text-rose-300 border border-rose-800/80 text-[10px] font-bold">
+              <span className="px-2 py-0.5 rounded-full bg-rose-950/70 text-rose-300 border border-rose-800/80 text-xs font-bold">
                 Exclusivo Admin & SuperAdmin
               </span>
             </h2>
@@ -284,7 +284,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
             <span className="text-2xl font-black text-amber-400 font-mono">
               {metrics.totalPenaltiesCount}
             </span>
-            <span className="text-xs text-slate-500 font-medium">infracciones</span>
+            <span className="text-xs text-slate-400 font-medium">infracciones</span>
           </div>
         </div>
 
@@ -296,7 +296,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
             <span className="text-2xl font-black text-rose-400 font-mono">
               -{formatScore(metrics.totalDeductionsSum)}
             </span>
-            <span className="text-xs text-slate-500 font-medium">pts descontados</span>
+            <span className="text-xs text-slate-400 font-medium">pts descontados</span>
           </div>
         </div>
 
@@ -308,7 +308,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
             <span className="text-2xl font-black text-white font-mono">
               -{formatScore(metrics.avgDeduction)}
             </span>
-            <span className="text-xs text-slate-500 font-medium">pts / infracción</span>
+            <span className="text-xs text-slate-400 font-medium">pts / infracción</span>
           </div>
         </div>
 
@@ -386,7 +386,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
 
         {/* Filter Pills */}
         <div className="flex items-center gap-2 pt-1 border-t border-slate-800/60 overflow-x-auto text-xs">
-          <span className="text-slate-500 font-medium text-[11px] flex items-center gap-1 shrink-0">
+          <span className="text-slate-400 font-medium text-[11px] flex items-center gap-1 shrink-0">
             <Filter className="w-3 h-3" />
             <span>Mostrar:</span>
           </span>
@@ -427,7 +427,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
             Todas las Evaluaciones ({logEntries.length})
           </button>
 
-          <div className="ml-auto text-[11px] text-slate-500 font-mono">
+          <div className="ml-auto text-[11px] text-slate-400 font-mono">
             {filteredEntries.length} registros encontrados
           </div>
         </div>
@@ -451,13 +451,13 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
           <tbody className="divide-y divide-slate-800/60">
             {filteredEntries.length === 0 ? (
               <tr>
-                <td colSpan={8} className="py-12 text-center text-slate-500">
+                <td colSpan={8} className="py-12 text-center text-slate-400">
                   <div className="flex flex-col items-center justify-center gap-2">
                     <CheckCircle2 className="w-8 h-8 text-emerald-400/40" />
                     <p className="text-sm font-semibold text-slate-400">
                       No se encontraron penalizaciones con los filtros actuales
                     </p>
-                    <p className="text-xs text-slate-600">
+                    <p className="text-xs text-slate-400">
                       Las penalizaciones aplicadas por cualquier juez aparecerán registradas aquí automáticamente.
                     </p>
                   </div>
@@ -472,16 +472,16 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
                   {/* Timestamp */}
                   <td className="py-3.5 px-4 font-mono text-[11px] text-slate-400 whitespace-nowrap">
                     <div className="flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-slate-500" />
+                      <Calendar className="w-3.5 h-3.5 text-slate-400" />
                       <span>{entry.timestamp.toLocaleDateString()}</span>
-                      <span className="text-slate-600">{entry.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+                      <span className="text-slate-400">{entry.timestamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
                     </div>
                   </td>
 
                   {/* Judge Name */}
                   <td className="py-3.5 px-4 whitespace-nowrap">
                     <div className="flex items-center gap-2">
-                      <div className="w-6 h-6 rounded-lg bg-purple-950 border border-purple-800/80 text-purple-300 font-black text-[10px] flex items-center justify-center">
+                      <div className="w-6 h-6 rounded-lg bg-purple-950 border border-purple-800/80 text-purple-300 font-black text-xs flex items-center justify-center">
                         J
                       </div>
                       <span className="font-bold text-white text-xs">
@@ -503,7 +503,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
                   {/* Category & Modality */}
                   <td className="py-3.5 px-4 whitespace-nowrap text-slate-300">
                     <div className="text-xs font-semibold">{entry.categoryName}</div>
-                    <div className="text-[11px] text-slate-500">{entry.modalityName}</div>
+                    <div className="text-[11px] text-slate-400">{entry.modalityName}</div>
                   </td>
 
                   {/* Base Criteria Average */}
@@ -523,7 +523,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
                         <span>-{formatScore(entry.penalty)} pts</span>
                       </span>
                     ) : (
-                      <span className="text-slate-600 font-mono text-xs">0.00</span>
+                      <span className="text-slate-400 font-mono text-xs">0.00</span>
                     )}
                   </td>
 
@@ -534,7 +534,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
                         {entry.penaltyReason}
                       </span>
                     ) : (
-                      <span className="text-slate-600 text-xs italic">Sin faltas</span>
+                      <span className="text-slate-400 text-xs italic">Sin faltas</span>
                     )}
                   </td>
 
@@ -552,7 +552,7 @@ export const PenaltyAuditLog: React.FC<PenaltyAuditLogProps> = ({
       </div>
 
       {/* Footer Note */}
-      <div className="p-3 rounded-2xl bg-slate-900/60 border border-slate-800 text-[11px] text-slate-500 flex items-center justify-between">
+      <div className="p-3 rounded-2xl bg-slate-900/60 border border-slate-800 text-[11px] text-slate-400 flex items-center justify-between">
         <span>
           ℹ️ Este registro es inmutable para los jueces y audita todas las reducciones para resolución de empates, actas del jurado y apelaciones.
         </span>

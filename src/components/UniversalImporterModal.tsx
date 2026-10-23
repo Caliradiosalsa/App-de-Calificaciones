@@ -471,7 +471,7 @@ export const UniversalImporterModal: React.FC<UniversalImporterModalProps> = ({
                   >
                     {st.label}
                   </span>
-                  {i < arr.length - 1 && <ChevronRight className="w-3.5 h-3.5 text-slate-600" aria-hidden="true" />}
+                  {i < arr.length - 1 && <ChevronRight className="w-3.5 h-3.5 text-slate-400" aria-hidden="true" />}
                 </li>
               );
             })}
@@ -785,11 +785,11 @@ export const UniversalImporterModal: React.FC<UniversalImporterModalProps> = ({
                         <div className="flex items-center gap-2">
                           <span className="text-xs font-bold text-white">{f.label}</span>
                           {f.required ? (
-                            <span className="text-[10px] bg-rose-950 text-rose-300 border border-rose-800 px-2 py-0.5 rounded-full font-bold">
+                            <span className="text-xs bg-rose-950 text-rose-300 border border-rose-800 px-2 py-0.5 rounded-full font-bold">
                               Obligatorio
                             </span>
                           ) : (
-                            <span className="text-[10px] bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full">
+                            <span className="text-xs bg-slate-800 text-slate-400 px-2 py-0.5 rounded-full">
                               Opcional
                             </span>
                           )}
@@ -973,35 +973,35 @@ export const UniversalImporterModal: React.FC<UniversalImporterModalProps> = ({
                   <tbody className="divide-y divide-slate-800/60">
                     {displayedRows.length === 0 ? (
                       <tr>
-                        <td colSpan={6} className="p-6 text-center text-slate-500">
+                        <td colSpan={6} className="p-6 text-center text-slate-400">
                           No hay registros que coincidan con el filtro seleccionado.
                         </td>
                       </tr>
                     ) : (
                       displayedRows.map((r) => {
                         let statusBadge = (
-                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-950 text-emerald-300 border border-emerald-800">
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-emerald-950 text-emerald-300 border border-emerald-800">
                             <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
                             <span>Válido</span>
                           </span>
                         );
                         if (r.status === 'invalid') {
                           statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-950 text-rose-300 border border-rose-800">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-rose-950 text-rose-300 border border-rose-800">
                               <AlertOctagon className="w-3 h-3" aria-hidden="true" />
                               <span>Error</span>
                             </span>
                           );
                         } else if (r.status === 'duplicate') {
                           statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-purple-950 text-purple-300 border border-purple-800">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-purple-950 text-purple-300 border border-purple-800">
                               <Copy className="w-3 h-3" aria-hidden="true" />
                               <span>Duplicado</span>
                             </span>
                           );
                         } else if (r.status === 'warning') {
                           statusBadge = (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-950 text-amber-300 border border-amber-800">
+                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-bold bg-amber-950 text-amber-300 border border-amber-800">
                               <AlertTriangle className="w-3 h-3" aria-hidden="true" />
                               <span>Aviso</span>
                             </span>
@@ -1015,10 +1015,10 @@ export const UniversalImporterModal: React.FC<UniversalImporterModalProps> = ({
                               r.status === 'invalid' ? 'bg-rose-950/20' : ''
                             }`}
                           >
-                            <td className="p-2.5 font-mono text-slate-500 font-bold">{r.rowNumber}</td>
+                            <td className="p-2.5 font-mono text-slate-400 font-bold">{r.rowNumber}</td>
                             <td className="p-2.5">{statusBadge}</td>
                             <td className="p-2.5 font-mono text-amber-400 font-bold">
-                              {r.bibNumber ? `#${r.bibNumber}` : <span className="text-slate-500 font-normal">-</span>}
+                              {r.bibNumber ? `#${r.bibNumber}` : <span className="text-slate-400 font-normal">-</span>}
                             </td>
                             <td className="p-2.5 font-semibold text-white">
                               {r.name}
@@ -1051,7 +1051,7 @@ export const UniversalImporterModal: React.FC<UniversalImporterModalProps> = ({
                                   ))}
                                 </div>
                               ) : (
-                                <span className="text-slate-500">Sin observaciones</span>
+                                <span className="text-slate-400">Sin observaciones</span>
                               )}
                             </td>
                           </tr>

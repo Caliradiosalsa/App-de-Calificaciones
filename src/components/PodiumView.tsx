@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Category,
   Modality,
@@ -15,13 +15,16 @@ import {
   isDancerOfficiallyAbsent,
   isBibNumberEnabled,
 } from '../types/scoring';
+import type { Round, RoundSnapshot } from '../types/domain';
+import { resolvePanelForModalityFromRounds } from '../services/judgePanelEngine';
+import { isLegacyDefaultRound, isScoreInRound } from '../services/roundScope';
 import { formatScore } from '../utils/numberParser';
 import {
   detectTies,
   DetectedTie,
   TieDetectionResult,
 } from '../utils/scoringCalculations';
-import { calculateRoundResults } from '../utils/roundResults';
+import { calculateSelectedRoundResults } from '../utils/roundResults';
 import { sanitizeFilename, getExportPositionLabel } from '../utils/exportFormatter';
 import {
   Award,
@@ -51,17 +54,20 @@ interface PodiumViewProps {
   categories: Category[];
   dancers: Dancer[];
   scores: ScoreSubmission[];
+  /** Rondas canónicas: su panel congelado es la autoridad histórica (Step 3E). */
+  rounds?: Round[];
+  roundSnapshots?: Record<string, RoundSnapshot>;
   users: User[];
   podiumVotes: PodiumVote[];
   debateMessages: DebateMessage[];
   currentUser: User;
-  onVote: (approved: boolean, notes?: string) => Promise<void>;
-  onSendMessage: (text: string, isConvocation?: boolean) => Promise<void>;
+  onVote: (approved: boolean, notes?: string, roundId?: string) => Promise<void>;
+  onSendMessage: (text: string, isConvocation?: boolean, roundId?: string) => Promise<void>;
   selectedCategoryId: string;
   selectedModalityId: string;
   onSelectRound: (catId: string, modId: string) => void;
   tieResolutions?: Record<string, TieResolutionRecord>;
-  onSaveTieResolution?: (resolution: TieResolutionRecord) => Promise<void>;
+  onSaveTieResolution?: (resolution: TieResolutionRecord, roundId?: string) => Promise<void>;
   competition?: CompetitionSettings;
   onOpenExportCenter?: () => void;
 }
@@ -70,6 +76,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   categories,
   dancers,
   scores,
+  rounds,
+  roundSnapshots,
   users,
   podiumVotes,
   debateMessages,
@@ -117,6 +125,23 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   const roundKey = `${selectedCategoryId}_${selectedModalityId}`;
   const currentCategory = categories.find((c) => c.id === selectedCategoryId) || categories[0];
   const currentModality = currentCategory?.modalities.find((m) => m.id === selectedModalityId) || currentCategory?.modalities[0];
+  const availableRounds = (rounds || []).filter(
+    (round) =>
+      round.modalityId === currentModality?.id &&
+      (!round.categoryId || round.categoryId === currentCategory?.id)
+  );
+  const [selectedRoundId, setSelectedRoundId] = useState('');
+  useEffect(() => {
+    if (availableRounds.some((round) => round.id === selectedRoundId)) return;
+    const activeRound = availableRounds.find(
+      (round) => round.status === 'open' || round.status === 'scoring'
+    );
+    setSelectedRoundId(activeRound?.id || availableRounds[0]?.id || '');
+  }, [availableRounds, selectedRoundId]);
+  const selectedRound =
+    availableRounds.find((round) => round.id === selectedRoundId) ||
+    availableRounds.find((round) => round.status === 'open' || round.status === 'scoring') ||
+    availableRounds[0];
 
   /*
    * REG-03: una sola regla de dorsal. Antes esta vista deducía el modo por la palabra
@@ -133,25 +158,51 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     );
   }, [dancers, currentCategory, currentModality]);
 
-  // Judge panel for this round
-  const assignedJudgeIds = currentModality?.assignedJudgeIds;
+  // Panel autoritativo: snapshot/panel de la ronda y, si no existe, panel legacy
+  // de la modalidad. Es el mismo panel con el que el servidor autorizó las notas.
+  const effectiveJudgePanel = useMemo(
+    () =>
+      (selectedRound
+        ? resolvePanelForModalityFromRounds(currentModality?.id || '', rounds, selectedRound.id, roundSnapshots)
+        : resolvePanelForModalityFromRounds(currentModality?.id || '', rounds, undefined, roundSnapshots)) ??
+      currentModality?.assignedJudgeIds,
+    [currentModality?.id, currentModality?.assignedJudgeIds, rounds, roundSnapshots, selectedRound]
+  );
+  const assignedJudgeIds = effectiveJudgePanel;
   const hasAssignedPanel = Array.isArray(assignedJudgeIds) && assignedJudgeIds.length > 0;
-  const currentTieResolution = tieResolutions?.[roundKey];
+  const currentTieResolution =
+    tieResolutions?.[selectedRound?.id || ''] ||
+    (!selectedRound || isLegacyDefaultRound(selectedRound, rounds)
+      ? tieResolutions?.[roundKey]
+      : undefined);
 
   // Motor canónico de resultados de ronda y podio (FOUNDATION-001)
   const roundResultsSummary = useMemo(() => {
-    return calculateRoundResults({
+    return calculateSelectedRoundResults({
       category: currentCategory,
       modality: currentModality,
       dancers,
       scores,
       competition,
+      judgePanel: assignedJudgeIds,
+      round: selectedRound,
       tieResolution: currentTieResolution,
       options: {
         applyTieResolution: true, // Aplica la resolución humana canónica si existe registrada
+        includeLegacyUnscopedScores: !selectedRound || isLegacyDefaultRound(selectedRound, rounds),
       },
     });
-  }, [currentCategory, currentModality, dancers, scores, competition, currentTieResolution]);
+  }, [
+    currentCategory,
+    currentModality,
+    dancers,
+    scores,
+    competition,
+    currentTieResolution,
+    assignedJudgeIds,
+    selectedRound,
+    rounds,
+  ]);
 
   const rankedResults: DancerResult[] = roundResultsSummary.rankedResults;
   const tieDetectionResult: TieDetectionResult = roundResultsSummary.tieDetectionResult;
@@ -165,13 +216,22 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   const isCurrentUserAssignedJudge =
     currentUser.role === 'judge' && Boolean(assignedJudgeIds?.includes(currentUser.id));
 
-  const isExplicitFinalRound = currentModality?.roundType === 'final';
-  const hasRoundTypeConfigured = currentModality?.roundType !== undefined;
+  const effectiveRoundType = selectedRound?.type ?? currentModality?.roundType;
+  const isExplicitFinalRound = effectiveRoundType === 'final';
+  const hasRoundTypeConfigured = effectiveRoundType !== undefined;
+  const tieAlertDismissalKey = selectedRound?.id || roundKey;
 
   // Votes for this round
   const roundVotes = useMemo(() => {
-    return podiumVotes.filter((v) => v.roundKey === roundKey);
-  }, [podiumVotes, roundKey]);
+    return podiumVotes.filter((vote) =>
+      selectedRound
+        ? vote.roundId === selectedRound.id ||
+          (!vote.roundId &&
+            isLegacyDefaultRound(selectedRound, rounds) &&
+            vote.roundKey === roundKey)
+        : !vote.roundId && vote.roundKey === roundKey
+    );
+  }, [podiumVotes, roundKey, selectedRound, availableRounds.length]);
 
   const currentUserVote = roundVotes.find((v) => v.judgeId === currentUser.id);
 
@@ -184,9 +244,16 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   // Messages for this round
   const roundMessages = useMemo(() => {
     return debateMessages
-      .filter((m) => m.roundKey === roundKey)
+      .filter((message) =>
+        selectedRound
+          ? message.roundId === selectedRound.id ||
+            (!message.roundId &&
+              isLegacyDefaultRound(selectedRound, rounds) &&
+              message.roundKey === roundKey)
+          : !message.roundId && message.roundKey === roundKey
+      )
       .sort((a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime());
-  }, [debateMessages, roundKey]);
+  }, [debateMessages, roundKey, selectedRound, availableRounds.length]);
 
   // Active judges in panel (or all judges if panel not assigned yet)
   const judgeUsers = hasAssignedPanel ? assignedJudges : users.filter((u) => u.role === 'judge');
@@ -196,7 +263,14 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     const roundDancerIds = new Set(roundDancers.map((d) => d.id));
     const targetScores = showAllRoundsPenalties
       ? scores.filter((s) => s.penalty > 0)
-      : scores.filter((s) => roundDancerIds.has(s.dancerId) && s.penalty > 0);
+      : scores.filter(
+          (s) =>
+            roundDancerIds.has(s.dancerId) &&
+            s.penalty > 0 &&
+            (selectedRound
+              ? isScoreInRound(s, selectedRound, rounds)
+              : !s.roundId)
+        );
 
     return targetScores
       .map((s) => {
@@ -223,7 +297,15 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
         };
       })
       .sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-  }, [scores, roundDancers, dancers, categories, showAllRoundsPenalties]);
+  }, [
+    scores,
+    roundDancers,
+    dancers,
+    categories,
+    showAllRoundsPenalties,
+    selectedRound,
+    rounds,
+  ]);
 
   const filteredPenalties = useMemo(() => {
     if (!penaltySearch.trim()) return penaltiesHistory;
@@ -270,7 +352,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     e.preventDefault();
     if (!chatInput.trim()) return;
     const text = chatInput.trim();
-    await onSendMessage(text);
+    await onSendMessage(text, false, selectedRound?.id);
 
     // If an administrator posts, trigger push notification alert
     if (isAdminOrSuper) {
@@ -287,7 +369,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
 
   const handleVoteSubmit = async (approved: boolean, customNotes?: string) => {
     const notesToSave = customNotes !== undefined ? customNotes : (voteNotes.trim() || undefined);
-    await onVote(approved, notesToSave);
+    await onVote(approved, notesToSave, selectedRound?.id);
     setVoteNotes('');
     setShowNotesInput(false);
 
@@ -325,7 +407,8 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     // Send formal alert message to debate chat without mutating or creating any PodiumVote
     await onSendMessage(
       `🚨 Convocatoria formal de debate: El Juez ${currentUser.name} convoca al panel asignado para deliberar sobre el empate detectado en: ${tieDetails}.`,
-      true
+      true,
+      selectedRound?.id
     );
 
     const { notificationService } = await import('../services/notifications');
@@ -368,7 +451,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
     setResolutionError(null);
     setSavingResolution(true);
     try {
-      await onSaveTieResolution(newRecord);
+      await onSaveTieResolution(newRecord, selectedRound?.id);
     } catch (error) {
       setResolutionError(
         error instanceof Error
@@ -392,7 +475,9 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
 
     // El mensaje de «registrada» solo se envía después de que el servidor confirmó.
     await onSendMessage(
-      `📋 Resolución Oficial de Empate Registrada: El jurado resolvió el empate mediante ${methodName}. Jueces participantes: ${judgeNames}. Justificación técnica: "${resolutionJustification.trim()}".`
+      `📋 Resolución Oficial de Empate Registrada: El jurado resolvió el empate mediante ${methodName}. Jueces participantes: ${judgeNames}. Justificación técnica: "${resolutionJustification.trim()}".`,
+      false,
+      selectedRound?.id
     );
 
     setShowTieResolutionModal(false);
@@ -488,6 +573,21 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             </select>
           )}
 
+          {availableRounds.length > 0 && (
+            <select
+              value={selectedRound?.id || ''}
+              onChange={(event) => setSelectedRoundId(event.target.value)}
+              aria-label="Ronda"
+              className="min-h-11 w-full sm:w-auto px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl text-xs font-semibold text-emerald-300 focus:outline-2 focus:outline-offset-2 focus:outline-amber-400"
+            >
+              {availableRounds.map((round) => (
+                <option key={round.id} value={round.id}>
+                  Ronda: {round.name}
+                </option>
+              ))}
+            </select>
+          )}
+
           {isAdminOrSuper && (
             <div className="flex items-center gap-2 flex-wrap">
               {onOpenExportCenter && (
@@ -541,7 +641,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             <MessageSquare className="w-4 h-4 shrink-0" />
             <span className="truncate">Mesa de Debate</span>
             {roundMessages.length > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-amber-500/30 text-amber-300 text-[10px] font-bold shrink-0">
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-500/30 text-amber-300 text-xs font-bold shrink-0">
                 {roundMessages.length}
               </span>
             )}
@@ -559,7 +659,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
               <ShieldAlert className="w-4 h-4 shrink-0 text-rose-400" />
               <span>Historial de Penalizaciones</span>
               {penaltiesHistory.length > 0 && (
-                <span className="px-1.5 py-0.2 rounded-full bg-rose-950 text-rose-200 text-[10px] font-mono border border-rose-800 shrink-0">
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-950 text-rose-200 text-xs font-mono border border-rose-800 shrink-0">
                   {penaltiesHistory.length}
                 </span>
               )}
@@ -602,7 +702,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
           <Info className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
           <div>
             <span className="text-xs font-bold text-sky-300 block">
-              Ronda Clasificatoria ({currentModality?.roundType})
+              Ronda Clasificatoria ({effectiveRoundType})
             </span>
             <p className="text-xs text-slate-400 mt-0.5">
               Según el reglamento del torneo, los empates en rondas clasificatorias se muestran de forma informativa y no generan avisos de debate ni desempates formales.
@@ -650,7 +750,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             </div>
             <div className="flex-1">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[10px] font-black uppercase tracking-widest text-emerald-400 block">
+                <span className="text-xs font-black uppercase tracking-widest text-emerald-400 block">
                   🏛️ Acta Oficial de Resolución Humana de Empate
                 </span>
                 <span className="text-[11px] font-mono text-slate-400">
@@ -687,14 +787,14 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
       )}
 
       {/* Automatic Tie Detection Banner (Final Round Awarded Positions) */}
-      {isExplicitFinalRound && hasAssignedPanel && tieDetectionResult.hasDebateTies && !roundResultsSummary.tieResolutionApplied && !currentTieResolution && !userDismissedTieIds.includes(roundKey) && (
+      {isExplicitFinalRound && hasAssignedPanel && tieDetectionResult.hasDebateTies && !roundResultsSummary.tieResolutionApplied && !currentTieResolution && !userDismissedTieIds.includes(tieAlertDismissalKey) && (
         <div className="mb-6 p-4 sm:p-5 rounded-2xl bg-gradient-to-r from-amber-950/80 via-slate-900 to-slate-900 border-2 border-amber-500 shadow-xl shadow-amber-950/40 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
           <div className="flex items-start gap-3">
             <div className="w-10 h-10 rounded-2xl bg-amber-500 text-slate-950 font-black flex items-center justify-center shrink-0 shadow-lg">
               <Scale className="w-6 h-6" />
             </div>
             <div>
-              <span className="text-[10px] font-black uppercase tracking-widest text-amber-400 block">
+              <span className="text-xs font-black uppercase tracking-widest text-amber-400 block">
                 ⚖️ Aviso de Empate en Puestos Premiados (Ronda Final)
               </span>
               <div className="space-y-1 mt-1">
@@ -747,7 +847,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             )}
 
             <button
-              onClick={() => handleDismissTieAlert(roundKey)}
+              onClick={() => handleDismissTieAlert(tieAlertDismissalKey)}
               className="px-3 py-2 rounded-xl bg-slate-800 hover:bg-slate-700 text-slate-400 text-xs font-semibold transition"
               title="Ocultar aviso para este usuario (no altera votos ni afecta a otros jurados)"
             >
@@ -765,7 +865,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
               <ShieldAlert className="w-6 h-6" />
             </div>
             <div>
-              <span className="text-[10px] font-black uppercase tracking-widest text-rose-400 block">
+              <span className="text-xs font-black uppercase tracking-widest text-rose-400 block">
                 🚨 Solicitud de Debate Activa
               </span>
               <div className="space-y-1.5 mt-1">
@@ -849,7 +949,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                   <MessageSquare className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-rose-400 block">
+                  <span className="text-xs font-bold uppercase tracking-wider text-rose-400 block">
                     Mesa de Deliberación del Jurado
                   </span>
                   <h3 className="text-base sm:text-lg font-black text-white leading-tight">
@@ -902,9 +1002,9 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                   const notes = voteNotes.trim();
                   await handleVoteSubmit(false, notes);
                   if (notes) {
-                    await onSendMessage(`🚨 Solicitud de Debate: El Juez ${currentUser.name} quiere debatir acerca del podio final de calificación, puestos 1, 2 y 3. Motivo: "${notes}"`);
+                    await onSendMessage(`🚨 Solicitud de Debate: El Juez ${currentUser.name} quiere debatir acerca del podio final de calificación, puestos 1, 2 y 3. Motivo: "${notes}"`, false, selectedRound?.id);
                   } else {
-                    await onSendMessage(`🚨 El Juez ${currentUser.name} quiere debatir acerca del podio final de calificación, puestos 1, 2 y 3.`);
+                    await onSendMessage(`🚨 El Juez ${currentUser.name} quiere debatir acerca del podio final de calificación, puestos 1, 2 y 3.`, false, selectedRound?.id);
                   }
                   setActiveTab('debate');
                 }}
@@ -928,7 +1028,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                   <FileCheck className="w-5 h-5" />
                 </div>
                 <div>
-                  <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-400 block">
+                  <span className="text-xs font-bold uppercase tracking-wider text-emerald-400 block">
                     Acta Oficial del Jurado
                   </span>
                   <h3 className="text-base sm:text-lg font-black text-white leading-tight">
@@ -963,7 +1063,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                     }`}
                   >
                     <span>Deliberación por Consenso</span>
-                    <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                    <span className="block text-xs font-normal text-slate-400 mt-0.5">
                       Acuerdo técnico entre los jurados del panel
                     </span>
                   </button>
@@ -978,7 +1078,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                     }`}
                   >
                     <span>Ronda de Desempate en Tarima</span>
-                    <span className="block text-[10px] font-normal text-slate-400 mt-0.5">
+                    <span className="block text-xs font-normal text-slate-400 mt-0.5">
                       Evaluación de presentación en vivo
                     </span>
                   </button>
@@ -1105,13 +1205,13 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
         <div>
           {rankedResults.length === 0 || roundResultsSummary.evaluatedCount === 0 || !hasAssignedPanel ? (
             <div className="text-center py-12 bg-slate-900 border border-slate-800 rounded-3xl">
-              <Layers className="w-8 h-8 text-slate-600 mx-auto mb-2" />
+              <Layers className="w-8 h-8 text-slate-400 mx-auto mb-2" />
               <p className="text-sm font-semibold text-slate-300">
                 {!hasAssignedPanel
                   ? 'No hay un panel de jueces asignado a esta modalidad.'
                   : 'Aún no hay calificaciones registradas para esta modalidad.'}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-slate-400 mt-1">
                 {!hasAssignedPanel
                   ? 'Asigne jueces a la modalidad en la configuración para computar el podio oficial.'
                   : 'Los jueces deben ingresar a la pestaña "Calificar" para emitir sus puntuaciones.'}
@@ -1151,13 +1251,13 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
 
                     <div className="mt-4 pt-3 border-t border-slate-800 flex items-end justify-between">
                       <div>
-                        <span className="text-[10px] text-slate-400 block">Total de Jueces</span>
+                        <span className="text-xs text-slate-400 block">Total de Jueces</span>
                         <span className="text-xs font-mono text-slate-300">
                           {rankedResults[1].judgeCount} jueces
                         </span>
                       </div>
                       <div className="text-right">
-                        <span className="text-[10px] text-amber-400 uppercase tracking-wider block">
+                        <span className="text-xs text-amber-400 uppercase tracking-wider block">
                           Puntaje Neto
                         </span>
                         <span className="text-2xl font-mono font-black text-white">
@@ -1168,9 +1268,9 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                   </div>
                 ) : (
                   <div className="order-2 md:order-1 p-5 rounded-3xl bg-slate-900/40 border border-dashed border-slate-800 relative flex flex-col items-center justify-center text-center min-h-[220px]">
-                    <Medal className="w-8 h-8 text-slate-600 mb-2 opacity-50" />
+                    <Medal className="w-8 h-8 text-slate-400 mb-2 opacity-50" />
                     <span className="text-xs font-bold text-slate-400">2° Lugar - Plata</span>
-                    <span className="text-[11px] text-slate-500 mt-1">Pendiente de calificación</span>
+                    <span className="text-[11px] text-slate-400 mt-1">Pendiente de calificación</span>
                   </div>
                 )}
 
@@ -1204,13 +1304,13 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
 
                     <div className="mt-6 pt-4 border-t border-amber-400/20 flex items-end justify-between">
                       <div>
-                        <span className="text-[10px] text-slate-400 block">Total Jueces</span>
+                        <span className="text-xs text-slate-400 block">Total Jueces</span>
                         <span className="text-xs font-mono text-amber-400 font-bold">
                           {rankedResults[0].judgeCount} jueces
                         </span>
                       </div>
                       <div className="text-right">
-                        <span className="text-[10px] text-amber-400 uppercase tracking-wider font-bold block">
+                        <span className="text-xs text-amber-400 uppercase tracking-wider font-bold block">
                           Puntaje Neto Final
                         </span>
                         <span className="text-3xl font-mono font-black text-amber-400">
@@ -1223,7 +1323,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                   <div className="order-1 md:order-2 p-6 rounded-3xl bg-slate-900/40 border border-dashed border-amber-500/30 relative flex flex-col items-center justify-center text-center min-h-[240px]">
                     <Crown className="w-10 h-10 text-amber-500/40 mb-2" />
                     <span className="text-sm font-black text-amber-400/70">1° Lugar - Campeón Oro</span>
-                    <span className="text-xs text-slate-500 mt-1">Pendiente de calificación</span>
+                    <span className="text-xs text-slate-400 mt-1">Pendiente de calificación</span>
                   </div>
                 )}
 
@@ -1257,13 +1357,13 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
 
                     <div className="mt-4 pt-3 border-t border-slate-800 flex items-end justify-between">
                       <div>
-                        <span className="text-[10px] text-slate-400 block">Total de Jueces</span>
+                        <span className="text-xs text-slate-400 block">Total de Jueces</span>
                         <span className="text-xs font-mono text-slate-300">
                           {rankedResults[2].judgeCount} jueces
                         </span>
                       </div>
                       <div className="text-right">
-                        <span className="text-[10px] text-amber-400 uppercase tracking-wider block">
+                        <span className="text-xs text-amber-400 uppercase tracking-wider block">
                           Puntaje Neto
                         </span>
                         <span className="text-2xl font-mono font-black text-white">
@@ -1276,7 +1376,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                   <div className="order-3 p-5 rounded-3xl bg-slate-900/40 border border-dashed border-slate-800 relative flex flex-col items-center justify-center text-center min-h-[220px]">
                     <Medal className="w-8 h-8 text-amber-800/40 mb-2" />
                     <span className="text-xs font-bold text-amber-600/70">3° Lugar - Bronce</span>
-                    <span className="text-[11px] text-slate-500 mt-1">Pendiente de calificación</span>
+                    <span className="text-[11px] text-slate-400 mt-1">Pendiente de calificación</span>
                   </div>
                 )}
               </div>
@@ -1320,7 +1420,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                                 <h4 className="text-sm font-bold text-white flex items-center gap-1.5">
                                   <span>{item.dancer.name}</span>
                                   {item.isTied && (
-                                    <span className="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/60 text-amber-300 text-[10px] font-bold">
+                                    <span className="px-1.5 py-0.5 rounded bg-amber-950 border border-amber-700/60 text-amber-300 text-xs font-bold">
                                       Empatado
                                     </span>
                                   )}
@@ -1334,7 +1434,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
 
                           <div className="flex items-center gap-4">
                             <div className="text-right">
-                              <span className="text-[10px] text-slate-500 block uppercase">
+                              <span className="text-xs text-slate-400 block uppercase">
                                 Puntaje Neto
                               </span>
                               <span className="text-base sm:text-lg font-mono font-bold text-white">
@@ -1363,7 +1463,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                                     <span className="font-semibold text-slate-200 block">
                                       {js.judgeName}
                                     </span>
-                                    <span className="text-[10px] text-slate-500 font-mono">
+                                    <span className="text-xs text-slate-400 font-mono">
                                       Criterios: {formatScore(js.criteriaTotal)}
                                       {js.penalty > 0 && ` | Deducción: -${formatScore(js.penalty)}`}
                                     </span>
@@ -1381,7 +1481,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                   })}
 
                   {rankedResults.filter((item) => !item.didNotShow && item.rank > 3 && item.isRecognition).length === 0 && (
-                    <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800/50 text-xs text-slate-500 text-center">
+                    <div className="p-4 rounded-xl bg-slate-900/50 border border-slate-800/50 text-xs text-slate-400 text-center">
                       No hay participantes adicionales en el cuadro de honor para esta ronda.
                     </div>
                   )}
@@ -1421,7 +1521,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                                   {item.dancer.name}
                                 </h4>
                               </div>
-                              <p className="text-[11px] text-slate-500">
+                              <p className="text-[11px] text-slate-400">
                                 {item.dancer.studioOrCountry || 'Independiente'}
                               </p>
                             </div>
@@ -1503,10 +1603,10 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
           {/* Messages list */}
           <div className="space-y-3 max-h-[460px] overflow-y-auto pr-1 sm:pr-2 mb-4">
             {roundMessages.length === 0 ? (
-              <div className="text-center py-12 text-slate-500 text-xs px-4">
-                <MessageSquare className="w-8 h-8 text-slate-600 mx-auto mb-2 opacity-50" />
+              <div className="text-center py-12 text-slate-400 text-xs px-4">
+                <MessageSquare className="w-8 h-8 text-slate-400 mx-auto mb-2 opacity-50" />
                 <p className="font-semibold text-slate-400">No hay mensajes aún en esta deliberación.</p>
-                <p className="text-slate-500 mt-1">Puedes iniciar la discusión sobre las notas del podio con los demás jueces.</p>
+                <p className="text-slate-400 mt-1">Puedes iniciar la discusión sobre las notas del podio con los demás jueces.</p>
               </div>
             ) : (
               roundMessages.map((msg) => {
@@ -1516,7 +1616,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                     key={msg.id}
                     className={`flex flex-col ${isMe ? 'items-end' : 'items-start'}`}
                   >
-                    <div className="flex items-center gap-1.5 mb-1 text-[10px] text-slate-400 px-1">
+                    <div className="flex items-center gap-1.5 mb-1 text-xs text-slate-400 px-1">
                       <span className="font-bold text-slate-300">{msg.userName}</span>
                       <span>·</span>
                       <span>{new Date(msg.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
@@ -1565,7 +1665,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                 <h3 className="text-base font-bold text-white">
                   Auditoría e Historial de Penalizaciones
                 </h3>
-                <span className="text-[10px] font-bold uppercase tracking-wider bg-rose-950/60 text-rose-300 border border-rose-800/60 px-2 py-0.5 rounded-full">
+                <span className="text-xs font-bold uppercase tracking-wider bg-rose-950/60 text-rose-300 border border-rose-800/60 px-2 py-0.5 rounded-full">
                   Exclusivo Admin & SuperAdmin
                 </span>
               </div>
@@ -1613,7 +1713,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             </div>
 
             <div className="relative w-full sm:w-64">
-              <Search className="w-4 h-4 text-slate-500 absolute left-3 top-2.5 pointer-events-none" />
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5 pointer-events-none" />
               <input
                 type="text"
                 value={penaltySearch}
@@ -1631,7 +1731,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
               <p className="text-sm font-semibold text-slate-300">
                 No se registran penalizaciones en este criterio de búsqueda.
               </p>
-              <p className="text-xs text-slate-500 mt-1">
+              <p className="text-xs text-slate-400 mt-1">
                 {showAllRoundsPenalties
                   ? 'Ningún juez ha aplicado penalizaciones en toda la competencia.'
                   : 'Ningún juez ha aplicado penalizaciones en esta categoría y modalidad.'}
@@ -1662,7 +1762,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                           <span>{item.dancerName}</span>
                         </div>
                         {item.dancerStudio && (
-                          <span className="text-[11px] text-slate-500 block">
+                          <span className="text-[11px] text-slate-400 block">
                             {item.dancerStudio}
                           </span>
                         )}
@@ -1671,7 +1771,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                         <span className="text-slate-300 block font-medium">
                           {item.categoryName}
                         </span>
-                        <span className="text-[10px] text-amber-400/80 block">
+                        <span className="text-xs text-amber-400/80 block">
                           {item.modalityName}
                         </span>
                       </td>
@@ -1679,7 +1779,7 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                         <span className="font-semibold text-white block">
                           {item.judgeName}
                         </span>
-                        <span className="text-[10px] text-slate-500 font-mono">
+                        <span className="text-xs text-slate-400 font-mono">
                           ID: {item.judgeId}
                         </span>
                       </td>
@@ -1697,12 +1797,12 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
                         <span className="text-slate-400 text-[11px]">
                           {formatScore(item.criteriaTotal)}
                         </span>
-                        <span className="text-slate-600 mx-1">→</span>
+                        <span className="text-slate-400 mx-1">→</span>
                         <span className="font-bold text-amber-400">
                           {formatScore(item.finalScore)}
                         </span>
                       </td>
-                      <td className="py-3 px-3 text-right text-[11px] text-slate-500 font-mono">
+                      <td className="py-3 px-3 text-right text-[11px] text-slate-400 font-mono">
                         {new Date(item.timestamp).toLocaleTimeString([], {
                           hour: '2-digit',
                           minute: '2-digit',

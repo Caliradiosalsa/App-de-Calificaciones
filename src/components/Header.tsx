@@ -108,7 +108,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={() => setActiveTab('categories')}
             aria-current={activeTab === 'categories' ? 'page' : undefined}
-            className={`flex-1 md:flex-none px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
+            className={`shrink-0 px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
               activeTab === 'categories'
                 ? 'bg-amber-400 text-slate-950 shadow-sm ring-1 ring-amber-300'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -124,7 +124,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={() => setActiveTab('scoring')}
             aria-current={activeTab === 'scoring' ? 'page' : undefined}
-            className={`flex-1 md:flex-none px-3.5 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
+            className={`shrink-0 px-3.5 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
               activeTab === 'scoring'
                 ? 'bg-amber-400 text-slate-950 shadow-sm ring-1 ring-amber-300'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -146,7 +146,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={() => setActiveTab('superadmin')}
               aria-current={activeTab === 'superadmin' ? 'page' : undefined}
-              className={`flex-1 md:flex-none px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-purple-400 ${
+              className={`shrink-0 px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-purple-400 ${
                 activeTab === 'superadmin'
                   ? 'bg-purple-500 text-slate-950 font-black shadow-sm ring-1 ring-purple-300'
                   : 'text-purple-300 hover:text-white hover:bg-purple-950/40'
@@ -163,7 +163,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={() => setActiveTab('admin')}
             aria-current={activeTab === 'admin' ? 'page' : undefined}
-            className={`flex-1 md:flex-none px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
+            className={`shrink-0 px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
               activeTab === 'admin'
                 ? 'bg-amber-400 text-slate-950 shadow-sm ring-1 ring-amber-300'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -179,7 +179,7 @@ export const Header: React.FC<HeaderProps> = ({
             type="button"
             onClick={() => setActiveTab('categories')}
             aria-current={activeTab === 'categories' ? 'page' : undefined}
-            className={`flex-1 md:flex-none px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
+            className={`shrink-0 px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
               activeTab === 'categories'
                 ? 'bg-amber-400 text-slate-950 shadow-sm ring-1 ring-amber-300'
                 : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -196,7 +196,7 @@ export const Header: React.FC<HeaderProps> = ({
               type="button"
               onClick={() => setActiveTab('scoring')}
               aria-current="page"
-              className="flex-1 md:flex-none px-3 min-h-11 py-2 text-xs font-bold rounded-xl bg-amber-400 text-slate-950 shadow-sm ring-1 ring-amber-300 transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400"
+              className="shrink-0 px-3 min-h-11 py-2 text-xs font-bold rounded-xl bg-amber-400 text-slate-950 shadow-sm ring-1 ring-amber-300 transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400"
               title="Planilla de Calificación activa"
             >
               <FileSpreadsheet className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -209,7 +209,7 @@ export const Header: React.FC<HeaderProps> = ({
             <button
               type="button"
               onClick={onOpenExportCenter}
-              className="flex-1 md:flex-none px-3 min-h-11 py-2 text-xs font-bold rounded-xl text-amber-300 hover:text-white hover:bg-slate-800 transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400"
+              className="shrink-0 px-3 min-h-11 py-2 text-xs font-bold rounded-xl text-amber-300 hover:text-white hover:bg-slate-800 transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400"
               title="Centro Oficial de Exportación de Resultados"
             >
               <Download className="w-4 h-4 shrink-0 text-amber-400" aria-hidden="true" />
@@ -223,7 +223,7 @@ export const Header: React.FC<HeaderProps> = ({
         type="button"
         onClick={() => setActiveTab('podium')}
         aria-current={activeTab === 'podium' ? 'page' : undefined}
-        className={`flex-1 md:flex-none px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
+        className={`shrink-0 px-3 min-h-11 py-2 text-xs font-bold rounded-xl transition flex items-center justify-center gap-1.5 min-w-0 focus:outline-hidden focus-visible:ring-2 focus-visible:ring-amber-400 ${
           activeTab === 'podium'
             ? 'bg-amber-400 text-slate-950 shadow-sm ring-1 ring-amber-300'
             : 'text-slate-300 hover:text-white hover:bg-slate-800'
@@ -358,7 +358,7 @@ export const Header: React.FC<HeaderProps> = ({
         {/* Mobile Navigation Row (< md screens) */}
         <nav
           aria-label="Navegación móvil"
-          className="grid grid-flow-col auto-cols-fr gap-1 sm:gap-2 md:hidden w-full pt-1.5 border-t border-slate-800/80"
+          className="flex gap-1.5 overflow-x-auto md:hidden w-full pt-1.5 border-t border-slate-800/80 pb-1"
         >
           {navItems}
         </nav>

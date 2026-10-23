@@ -50,6 +50,11 @@
   --radius-xl: 20px;
 }
 
+  /* Role colors (semantic by user role) */
+  --color-role-judge: #fbbf24;       /* amber-400 */
+  --color-role-admin: #38bdf8;       /* sky-400 */
+  --color-role-superadmin: #c084fc;  /* purple-400 */
+
 /* ==========================================================================
    TAILWIND CSS v4 @theme MAPPING
    ========================================================================== */
@@ -71,6 +76,9 @@
   --color-content-primary: var(--color-text);
   --color-content-secondary: var(--color-text-secondary);
   --color-content-muted: var(--color-text-muted);
+  --color-role-judge: var(--color-role-judge);
+  --color-role-admin: var(--color-role-admin);
+  --color-role-superadmin: var(--color-role-superadmin);
 
   /* Micro-typography */
   --font-size-2xs: 10px;

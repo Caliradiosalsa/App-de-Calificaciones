@@ -145,7 +145,8 @@ export function validateScore(
  */
 export function validatePenalty(
   val: number | null,
-  maxPenalty: number = MAX_PENALTY
+  maxPenalty: number = MAX_PENALTY,
+  minPenalty: number = MIN_PENALTY
 ): { valid: boolean; error?: string } {
   if (val === null || isNaN(val)) {
     return { valid: false, error: 'Valor de penalización inválido' };
@@ -165,8 +166,8 @@ export function validatePenalty(
   if (val > maxPenalty) {
     return { valid: false, error: `La penalización máxima es ${maxPenalty.toFixed(2)}` };
   }
-  if (val < MIN_PENALTY) {
-    return { valid: false, error: `La penalización mínima es ${MIN_PENALTY.toFixed(2)}` };
+  if (minPenalty > 0 && val < minPenalty) {
+    return { valid: false, error: `La penalización mínima es ${minPenalty.toFixed(2)}` };
   }
   return { valid: true };
 }
@@ -180,9 +181,10 @@ export function validatePenaltyWithNet(
   penalty: number | null,
   criteriaScore: number,
   minScore: number = MIN_SCORE,
-  maxPenalty: number = MAX_PENALTY
+  maxPenalty: number = MAX_PENALTY,
+  minPenalty: number = MIN_PENALTY
 ): { valid: boolean; net: number; error?: string } {
-  const penaltyValidation = validatePenalty(penalty, maxPenalty);
+  const penaltyValidation = validatePenalty(penalty, maxPenalty, minPenalty);
   if (!penaltyValidation.valid) {
     return { valid: false, net: criteriaScore, error: penaltyValidation.error };
   }

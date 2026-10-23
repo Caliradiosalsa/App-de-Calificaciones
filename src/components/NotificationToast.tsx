@@ -90,7 +90,7 @@ export const NotificationToast: React.FC = () => {
                   <p className="text-xs text-slate-200 leading-snug line-clamp-3">
                     {n.message}
                   </p>
-                  <span className="text-[10px] text-slate-400 mt-1 block font-mono">
+                  <span className="text-xs text-slate-400 mt-1 block font-mono">
                     {new Date(n.timestamp).toLocaleTimeString([], {
                       hour: '2-digit',
                       minute: '2-digit',

@@ -155,7 +155,7 @@ export const ScoreConflictDialog: React.FC<ScoreConflictDialogProps> = ({
             depende del color (WCAG 1.4.1). En móvil la tabla se reflowa a filas, con la
             etiqueta de cada columna repetida por fila.
           */}
-          <div className="hidden sm:grid grid-cols-[1fr_auto_auto] gap-2 items-center text-[10px] font-bold uppercase tracking-wide">
+          <div className="hidden sm:grid grid-cols-[1fr_auto_auto] gap-2 items-center text-xs font-bold uppercase tracking-wide">
             <span className="text-slate-400">Criterio</span>
             <span className="w-20 sm:w-24 text-center text-sky-300">En el servidor</span>
             <span className="w-20 sm:w-24 text-center text-amber-300">Lo que guardaste</span>
@@ -188,7 +188,7 @@ export const ScoreConflictDialog: React.FC<ScoreConflictDialogProps> = ({
                     <span className="sr-only"> — valor distinto entre versiones</span>
                   )}
                 </span>
-                <span className="text-[10px] sm:hidden text-slate-400">En el servidor</span>
+                <span className="text-xs sm:hidden text-slate-400">En el servidor</span>
                 <span
                   className={`w-full sm:w-20 sm:text-center font-mono text-sm font-bold ${
                     r.differs ? 'text-sky-300' : 'text-slate-400'
@@ -196,7 +196,7 @@ export const ScoreConflictDialog: React.FC<ScoreConflictDialogProps> = ({
                 >
                   {r.theirs !== undefined ? formatScore(Number(r.theirs)) : '—'}
                 </span>
-                <span className="text-[10px] sm:hidden text-slate-400">Lo que guardaste</span>
+                <span className="text-xs sm:hidden text-slate-400">Lo que guardaste</span>
                 <span
                   className={`w-full sm:w-20 sm:text-center font-mono text-sm font-bold ${
                     r.differs ? 'text-amber-300' : 'text-slate-400'
@@ -213,11 +213,11 @@ export const ScoreConflictDialog: React.FC<ScoreConflictDialogProps> = ({
                   Penalización
                   <span className="sr-only"> — valor distinto entre versiones</span>
                 </span>
-                <span className="text-[10px] sm:hidden text-slate-400">En el servidor</span>
+                <span className="text-xs sm:hidden text-slate-400">En el servidor</span>
                 <span className="w-full sm:w-20 sm:text-center font-mono text-sm font-bold text-sky-300">
                   −{formatScore(currentPenalty)}
                 </span>
-                <span className="text-[10px] sm:hidden text-slate-400">Lo que guardaste</span>
+                <span className="text-xs sm:hidden text-slate-400">Lo que guardaste</span>
                 <span className="w-full sm:w-20 sm:text-center font-mono text-sm font-bold text-amber-300">
                   −{formatScore(Number(attemptedScore.penalty || 0))}
                 </span>
@@ -234,7 +234,7 @@ export const ScoreConflictDialog: React.FC<ScoreConflictDialogProps> = ({
           {/* Motivo de la corrección administrativa, si el servidor lo conserva */}
           {currentScore?.administrativeCorrectionReason && (
             <div className="p-3 rounded-xl bg-slate-950/70 border border-slate-600">
-              <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-400">
                 Motivo registrado por la mesa de control
               </p>
               <p className="text-xs text-slate-200 mt-1 leading-relaxed">

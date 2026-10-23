@@ -61,6 +61,14 @@ describe('Regresiones: defectos encontrados en revisión de código', () => {
   const officialDbPath = path.resolve(process.cwd(), 'server_db.json');
   let initialOfficialDbHash: string | null = null;
   let server: http.Server;
+  /*
+   * Todos los servidores que este archivo abre. Cada prueba llama a `stop()` al final,
+   * pero un fallo de aserción ANTERIOR deja su servidor escuchando y `server` ya apunta
+   * al de la prueba siguiente: el proceso de Node no terminaba nunca (el runner lo
+   * reportaba como «Promise resolution is still pending but the event loop has already
+   * resolved»). El `after` cierra los que queden. No oculta nada: el fallo sigue fallando.
+   */
+  const startedServers: http.Server[] = [];
   let app: ReturnType<typeof createApp>;
   let tempDbPath: string;
   let baseUrl: string;
@@ -71,6 +79,7 @@ describe('Regresiones: defectos encontrados en revisión de código', () => {
     fs.writeFileSync(tempDbPath, JSON.stringify(state, null, 2), 'utf-8');
     app = createApp({ dbPath: tempDbPath, ...opts } as any);
     server = http.createServer(app as any);
+    startedServers.push(server);
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     baseUrl = `http://127.0.0.1:${(server.address() as any).port}`;
   };
@@ -115,6 +124,13 @@ describe('Regresiones: defectos encontrados en revisión de código', () => {
 
   after(async () => {
     await stop();
+    // Cierra cualquier servidor que una prueba fallida haya dejado escuchando.
+    for (const pending of startedServers) {
+      if (!pending.listening) continue;
+      (pending as any).closeAllConnections?.();
+      (pending as any).closeIdleConnections?.();
+      await new Promise<void>((r) => pending.close(() => r()));
+    }
     if (fs.existsSync(tempDbPath)) { try { fs.unlinkSync(tempDbPath); } catch {} }
     assert.equal(computeFileHash(officialDbPath), initialOfficialDbHash, 'server_db.json intacto');
   });

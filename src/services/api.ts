@@ -29,8 +29,18 @@ import {
 } from '../types/scoring';
 import { SyncQueue, isRejectedByConcurrency } from './syncQueue';
 import { SyncQueueItem } from './storage';
+import { findScoreIndex, resolveScoringRound } from './roundScope';
 
 const LOCAL_STORAGE_KEY = 'danza_juez_db_v1';
+
+function findStateScoreIndex(
+  state: AppDatabaseState,
+  scores: ScoreSubmission[] | undefined,
+  identity: { roundId?: string; dancerId: string; judgeId: string }
+): number {
+  const dancer = state.dancers.find((item) => item.id === identity.dancerId);
+  return findScoreIndex(scores, identity, state.rounds, dancer?.categoryId);
+}
 
 export function getInitialState(): AppDatabaseState {
   try {
@@ -86,6 +96,7 @@ export interface ScoreConflictPayload {
   scope: 'score_revision' | 'score_missing';
   dancerId: string;
   judgeId: string;
+  roundId?: string;
   expectedRevision: number;
   currentRevision: number;
   currentScore: ScoreSubmission | null;
@@ -181,6 +192,7 @@ class ApiService {
     dancerName: string;
     categoryId: string;
     modalityId: string;
+    roundId?: string;
   } | null = null;
 
   /**
@@ -265,19 +277,23 @@ class ApiService {
             syncStatus: item.status,
             syncError: item.error,
           };
+          const identityIndex = findStateScoreIndex(this.state, currentScores, {
+            roundId: sub.roundId,
+            dancerId: sub.dancerId,
+            judgeId: sub.judgeId,
+          });
           const idx = currentScores.findIndex(
-            (s) =>
-              (s.idempotencyKey && s.idempotencyKey === item.idempotencyKey) ||
-              (s.dancerId === sub.dancerId && s.judgeId === sub.judgeId)
+            (s) => s.idempotencyKey === item.idempotencyKey
           );
-          if (idx >= 0) {
-            currentScores[idx] = sub;
+          const targetIndex = idx >= 0 ? idx : identityIndex;
+          if (targetIndex >= 0) {
+            currentScores[targetIndex] = sub;
           } else {
             currentScores.push(sub);
           }
           scoresChanged = true;
         } else if (item.type === 'mark_absent') {
-          const { dancerId, judgeId, judgeName, criteriaIds = [] } = item.payload;
+          const { dancerId, judgeId, judgeName, criteriaIds = [], roundId } = item.payload;
           const zeroScores: Record<string, number> = {};
           criteriaIds.forEach((cId: string) => {
             zeroScores[cId] = 0;
@@ -285,6 +301,7 @@ class ApiService {
           const sub: ScoreSubmission = {
             id: `score-${item.idempotencyKey}`,
             dancerId,
+            ...(roundId ? { roundId } : {}),
             judgeId,
             judgeName,
             criteriaScores: zeroScores,
@@ -299,13 +316,17 @@ class ApiService {
             syncStatus: item.status,
             syncError: item.error,
           };
-          const idx = currentScores.findIndex(
-            (s) =>
-              (s.idempotencyKey && s.idempotencyKey === item.idempotencyKey) ||
-              (s.dancerId === dancerId && s.judgeId === judgeId)
+          const identityIndex = findStateScoreIndex(this.state, currentScores, {
+            roundId,
+            dancerId,
+            judgeId,
+          });
+          const idempotencyIndex = currentScores.findIndex(
+            (s) => s.idempotencyKey === item.idempotencyKey
           );
-          if (idx >= 0) {
-            currentScores[idx] = sub;
+          const targetIndex = idempotencyIndex >= 0 ? idempotencyIndex : identityIndex;
+          if (targetIndex >= 0) {
+            currentScores[targetIndex] = sub;
           } else {
             currentScores.push(sub);
           }
@@ -408,11 +429,15 @@ class ApiService {
             } else {
               // Server has not confirmed this specific pending operation yet:
               // PRESERVE local pending score with confirmed: false, overriding any older server score for this dancer & judge
-              const idx = mergedScores.findIndex(
-                (s) =>
-                  (s.idempotencyKey && s.idempotencyKey === item.idempotencyKey) ||
-                  (s.dancerId === sub.dancerId && s.judgeId === sub.judgeId)
+              const identityIndex = findStateScoreIndex(this.state, mergedScores, {
+                roundId: sub.roundId,
+                dancerId: sub.dancerId,
+                judgeId: sub.judgeId,
+              });
+              const idempotencyIndex = mergedScores.findIndex(
+                (s) => s.idempotencyKey === item.idempotencyKey
               );
+              const idx = idempotencyIndex >= 0 ? idempotencyIndex : identityIndex;
               const pendingSub: ScoreSubmission = {
                 ...sub,
                 confirmed: false,
@@ -427,7 +452,7 @@ class ApiService {
               }
             }
           } else if (item.type === 'mark_absent') {
-            const { dancerId, judgeId, judgeName, criteriaIds = [] } = item.payload;
+            const { dancerId, judgeId, judgeName, criteriaIds = [], roundId } = item.payload;
             const serverScore = mergedScores.find(
               (s) => s.idempotencyKey && s.idempotencyKey === item.idempotencyKey
             );
@@ -443,6 +468,7 @@ class ApiService {
               const pendingSub: ScoreSubmission = {
                 id: `score-${item.idempotencyKey}`,
                 dancerId,
+                ...(roundId ? { roundId } : {}),
                 judgeId,
                 judgeName,
                 criteriaScores: zeroScores,
@@ -457,11 +483,15 @@ class ApiService {
                 syncStatus: item.status,
                 syncError: item.error,
               };
-              const idx = mergedScores.findIndex(
-                (s) =>
-                  (s.idempotencyKey && s.idempotencyKey === item.idempotencyKey) ||
-                  (s.dancerId === dancerId && s.judgeId === judgeId)
+              const identityIndex = findStateScoreIndex(this.state, mergedScores, {
+                roundId,
+                dancerId,
+                judgeId,
+              });
+              const idempotencyIndex = mergedScores.findIndex(
+                (s) => s.idempotencyKey === item.idempotencyKey
               );
+              const idx = idempotencyIndex >= 0 ? idempotencyIndex : identityIndex;
               if (idx >= 0) {
                 mergedScores[idx] = pendingSub;
               } else {
@@ -496,8 +526,12 @@ class ApiService {
    * La nota no se pierde sin rastro: el servidor la registró en su bitácora de auditoría
    * (`score_conflict_detected`) con los valores que se intentó guardar.
    */
-  public async discardRejectedScore(dancerId: string, judgeId: string): Promise<string[]> {
-    const removedKeys = await this.syncQueue.removeRejectedItems(dancerId, judgeId);
+  public async discardRejectedScore(
+    dancerId: string,
+    judgeId: string,
+    roundId?: string
+  ): Promise<string[]> {
+    const removedKeys = await this.syncQueue.removeRejectedItems(dancerId, judgeId, roundId);
 
     if (removedKeys.length > 0) {
       // El estado local guardaba la nota rechazada (escritura optimista). Como el juez
@@ -505,7 +539,11 @@ class ApiService {
       // el juez no debe seguir viendo su nota rechazada como si fuera la vigente.
       const removed = new Set(removedKeys);
       const remainingScores = this.state.scores.filter((s) => {
-        if (s.dancerId !== dancerId || s.judgeId !== judgeId) return true;
+        if (
+          s.dancerId !== dancerId ||
+          s.judgeId !== judgeId ||
+          (roundId ? s.roundId !== roundId : Boolean(s.roundId))
+        ) return true;
         if (s.idempotencyKey && removed.has(s.idempotencyKey)) return false;
         // Solo se descarta la copia local rechazada. Una nota que el servidor confirmó no
         // se toca, aunque conserve marcas de sincronización de cuando se envió.
@@ -617,7 +655,7 @@ class ApiService {
             body: JSON.stringify({ ...submission, idempotencyKey: item.idempotencyKey }),
           });
         } else if (item.type === 'mark_absent') {
-          const { dancerId, judgeId, judgeName, criteriaIds } = item.payload;
+          const { dancerId, judgeId, judgeName, criteriaIds, expectedRevision, roundId } = item.payload;
           res = await fetch('/api/scores/absent', {
             method: 'POST',
             headers: {
@@ -625,7 +663,15 @@ class ApiService {
               'X-Idempotency-Key': item.idempotencyKey,
             },
             credentials: 'same-origin',
-            body: JSON.stringify({ dancerId, judgeId, judgeName, criteriaIds, idempotencyKey: item.idempotencyKey }),
+            body: JSON.stringify({
+              dancerId,
+              judgeId,
+              judgeName,
+              criteriaIds,
+              expectedRevision,
+              roundId,
+              idempotencyKey: item.idempotencyKey,
+            }),
           });
         } else {
           return { success: false, error: 'Tipo de operación desconocido' };
@@ -637,11 +683,15 @@ class ApiService {
           this.isServerHealthy = true;
 
           if (data.score) {
-            const idx = this.state.scores.findIndex(
-              (s) =>
-                (s.idempotencyKey && s.idempotencyKey === item.idempotencyKey) ||
-                (s.dancerId === data.score.dancerId && s.judgeId === data.score.judgeId)
+            const identityIndex = findStateScoreIndex(this.state, this.state.scores, {
+              roundId: data.score.roundId,
+              dancerId: data.score.dancerId,
+              judgeId: data.score.judgeId,
+            });
+            const idempotencyIndex = this.state.scores.findIndex(
+              (s) => s.idempotencyKey === item.idempotencyKey
             );
+            const idx = idempotencyIndex >= 0 ? idempotencyIndex : identityIndex;
             const confirmedScore: ScoreSubmission = {
               ...data.score,
               confirmed: true,
@@ -685,15 +735,25 @@ class ApiService {
               scope: conflict.scope,
               dancerId: conflict.dancerId,
               judgeId: conflict.judgeId,
+              roundId: conflict.roundId,
               expectedRevision: conflict.expectedRevision,
               currentRevision: conflict.currentRevision,
               detectedAt: new Date().toISOString(),
             });
           }
-          const updated: ScoreSubmission[] = this.state.scores.map((s) =>
-            (s.idempotencyKey && s.idempotencyKey === item.idempotencyKey) ||
-            (s.dancerId === (item.payload.submission?.dancerId || item.payload.dancerId) &&
-              s.judgeId === (item.payload.submission?.judgeId || item.payload.judgeId))
+          const itemDancerId = item.payload.submission?.dancerId || item.payload.dancerId;
+          const itemJudgeId = item.payload.submission?.judgeId || item.payload.judgeId;
+          const itemRoundId = item.payload.submission?.roundId || item.payload.roundId;
+          const identityIndex =
+            itemDancerId && itemJudgeId
+              ? findStateScoreIndex(this.state, this.state.scores, {
+                  roundId: itemRoundId,
+                  dancerId: itemDancerId,
+                  judgeId: itemJudgeId,
+                })
+              : -1;
+          const updated: ScoreSubmission[] = this.state.scores.map((s, index) =>
+            s.idempotencyKey === item.idempotencyKey || index === identityIndex
               ? {
                   ...s,
                   syncStatus: 'failed_terminal' as const,
@@ -769,6 +829,16 @@ class ApiService {
   public async submitScore(
     submission: Omit<ScoreSubmission, 'id' | 'timestamp' | 'confirmed'> & { id?: string; idempotencyKey?: string }
   ): Promise<ScoreSubmission> {
+    const submissionDancer = this.state.dancers.find((d) => d.id === submission.dancerId);
+    const resolvedRound = submissionDancer
+      ? resolveScoringRound(
+          this.state,
+          submissionDancer.modalityId,
+          submission.roundId,
+          submissionDancer.categoryId
+        )
+      : undefined;
+    const effectiveRoundId = submission.roundId || resolvedRound?.round?.id;
     // Optimistic local calculation
     let totalCriteria = submission.totalCriteria;
     let finalScore = submission.finalScore;
@@ -806,8 +876,20 @@ class ApiService {
           `La penalización (${rawPenalty.toFixed(2)}) supera el límite máximo permitido (${effectiveMaxPenalty.toFixed(2)}).`
         );
       }
-      if (rawPenalty > 0 && rawPenalty < 0.30) {
-        throw new Error('La penalización mínima es 0.30 (o 0.00 sin penalización).');
+      let effectiveMinPenalty = 0.30;
+      if (this.state.rulesetVersions && this.state.rulesetVersions.length > 0) {
+        const round = this.state.rounds?.find((r) => r.modalityId === dancer?.modalityId);
+        const rvId = round?.rulesetVersionId || this.state.editions?.[0]?.activeRulesetVersionId;
+        const rv = this.state.rulesetVersions.find((r) => r.id === rvId);
+        if (rv?.penaltyPolicy?.minPenalty !== undefined) {
+          effectiveMinPenalty = rv.penaltyPolicy.minPenalty;
+        } else {
+          effectiveMinPenalty = 0;
+        }
+      }
+
+      if (rawPenalty > 0 && effectiveMinPenalty > 0 && rawPenalty < effectiveMinPenalty) {
+        throw new Error(`La penalización mínima es ${effectiveMinPenalty.toFixed(2)} (o 0.00 sin penalización).`);
       }
 
       penalty = Math.round(rawPenalty * 100) / 100;
@@ -830,9 +912,14 @@ class ApiService {
     // Control de concurrencia optimista: se envía la revisión que el cliente tiene
     // cargada de esta calificación. Si el servidor tiene otra, responde 409 en lugar de
     // pisar en silencio. Si el cliente no tiene la nota, se espera revisión 0.
-    const existingLocal = this.state.scores.find(
-      (s) => s.dancerId === submission.dancerId && s.judgeId === submission.judgeId
+    const existingLocalIndex = findScoreIndex(
+      this.state.scores,
+      { roundId: effectiveRoundId, dancerId: submission.dancerId, judgeId: submission.judgeId },
+      this.state.rounds,
+      submissionDancer?.categoryId
     );
+    const existingLocal =
+      existingLocalIndex >= 0 ? this.state.scores[existingLocalIndex] : undefined;
     // Si quien llama trae la revisión que está viendo (el juez al elegir "reemplazar con
     // mi nota" en el diálogo de conflicto), esa es la que se envía: el estado local puede
     // haber quedado desactualizado por el rechazo mismo y daría un 409 sobre una versión
@@ -846,6 +933,7 @@ class ApiService {
 
     const optimisticSubmission: ScoreSubmission = {
       ...submission,
+      ...(effectiveRoundId ? { roundId: effectiveRoundId } : {}),
       totalCriteria,
       penalty,
       finalScore,
@@ -877,9 +965,13 @@ class ApiService {
     );
 
     // Update locally ONLY AFTER durable persistence succeeds
-    const filteredScores = this.state.scores.filter(
-      (s) => !(s.dancerId === submission.dancerId && s.judgeId === submission.judgeId)
+    const scoreToReplaceIndex = findScoreIndex(
+      this.state.scores,
+      { roundId: effectiveRoundId, dancerId: submission.dancerId, judgeId: submission.judgeId },
+      this.state.rounds,
+      submissionDancer?.categoryId
     );
+    const filteredScores = this.state.scores.filter((_, index) => index !== scoreToReplaceIndex);
     this.state = {
       ...this.state,
       scores: [...filteredScores, optimisticSubmission],
@@ -901,7 +993,9 @@ class ApiService {
     const latest = this.state.scores.find(
       (s) =>
         s.idempotencyKey === idempotencyKey ||
-        (s.dancerId === submission.dancerId && s.judgeId === submission.judgeId)
+        (s.dancerId === submission.dancerId &&
+          s.judgeId === submission.judgeId &&
+          s.roundId === effectiveRoundId)
     );
     return latest || optimisticSubmission;
   }
@@ -912,17 +1006,19 @@ class ApiService {
     dancerId: string,
     dancerName: string,
     categoryId: string,
-    modalityId: string
+    modalityId: string,
+    roundId?: string
   ): Promise<void> {
     const existing = this.state.judgeActiveDancers?.[judgeId];
     // Se guarda el contexto para que el latido pueda refrescar el timestamp sin que el
     // llamador tenga que repetirlo en cada ciclo de sondeo.
-    this.presenceContext = { dancerId, dancerName, categoryId, modalityId };
+    this.presenceContext = { dancerId, dancerName, categoryId, modalityId, roundId };
     if (
       existing &&
       existing.dancerId === dancerId &&
       existing.categoryId === categoryId &&
-      existing.modalityId === modalityId
+      existing.modalityId === modalityId &&
+      existing.roundId === roundId
     ) {
       // No cambia de participante, pero aun asi hace falta el latido: el monitoreo
       // depende de saber que este juez sigue conectado.
@@ -939,6 +1035,7 @@ class ApiService {
         dancerName,
         categoryId,
         modalityId,
+        ...(roundId ? { roundId } : {}),
         timestamp: new Date().toISOString(),
       },
     };
@@ -954,7 +1051,7 @@ class ApiService {
         method: 'POST',
         headers: this.getRequestHeaders(),
         credentials: 'same-origin',
-        body: JSON.stringify({ dancerId, dancerName, categoryId, modalityId }),
+        body: JSON.stringify({ dancerId, dancerName, categoryId, modalityId, roundId }),
       });
       this.isServerHealthy = true;
     } catch {
@@ -967,8 +1064,14 @@ class ApiService {
     judgeId: string,
     judgeName: string,
     criteriaIds: string[] = [],
-    customIdempotencyKey?: string
+    customIdempotencyKey?: string,
+    roundId?: string
   ): Promise<void> {
+    const dancer = this.state.dancers.find((item) => item.id === dancerId);
+    const resolvedRound = dancer
+      ? resolveScoringRound(this.state, dancer.modalityId, roundId, dancer.categoryId)
+      : undefined;
+    const effectiveRoundId = roundId || resolvedRound?.round?.id;
     const idempotencyKey =
       customIdempotencyKey || this.syncQueue.generateIdempotencyKey(`absent_${judgeId}_${dancerId}`);
 
@@ -990,6 +1093,7 @@ class ApiService {
     const newSubmission: ScoreSubmission = {
       id: `score-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       dancerId,
+      ...(effectiveRoundId ? { roundId: effectiveRoundId } : {}),
       judgeId,
       judgeName,
       criteriaScores: zeroCriteria,
@@ -1007,22 +1111,25 @@ class ApiService {
     // F-01/F-08: la revisión que el juez vio viaja con la operación (también en la cola
     // offline). Sin ella, el servidor rechaza el reporte con 409 cuando ya existe nota,
     // porque no puede distinguir «no la he visto» de «la estoy pisando».
-    const existingScore = this.state.scores.find(
-      (s) => s.dancerId === dancerId && s.judgeId === judgeId
+    const existingScoreIndex = findScoreIndex(
+      this.state.scores,
+      { roundId: effectiveRoundId, dancerId, judgeId },
+      this.state.rounds,
+      dancer?.categoryId
     );
+    const existingScore =
+      existingScoreIndex >= 0 ? this.state.scores[existingScoreIndex] : undefined;
     const expectedRevision = existingScore?.revision ?? 0;
 
     // Persist into durable offline sync queue FIRST
     const queueItem = await this.syncQueue.enqueue(
       'mark_absent',
-      { dancerId, judgeId, judgeName, criteriaIds, expectedRevision },
+      { dancerId, judgeId, judgeName, criteriaIds, expectedRevision, roundId: effectiveRoundId },
       idempotencyKey
     );
 
     // Update locally ONLY AFTER durable persistence succeeds
-    const filteredScores = this.state.scores.filter(
-      (s) => !(s.dancerId === dancerId && s.judgeId === judgeId)
-    );
+    const filteredScores = this.state.scores.filter((_, index) => index !== existingScoreIndex);
 
     this.state = {
       ...this.state,
@@ -1312,7 +1419,11 @@ class ApiService {
       if (res.ok) {
         const data = await res.json();
         const filtered = this.state.podiumVotes.filter(
-          (v) => !(v.roundKey === vote.roundKey && v.judgeId === vote.judgeId)
+          (v) =>
+            !(
+              v.judgeId === vote.judgeId &&
+              (vote.roundId ? v.roundId === vote.roundId : !v.roundId && v.roundKey === vote.roundKey)
+            )
         );
         this.state = {
           ...this.state,
@@ -1350,7 +1461,15 @@ class ApiService {
   }
 
   public async sendDebateMessage(
-    msg: { roundKey: string; message: string; userId?: string; userName?: string; userRole?: any; isConvocation?: boolean }
+    msg: {
+      roundKey: string;
+      roundId?: string;
+      message: string;
+      userId?: string;
+      userName?: string;
+      userRole?: any;
+      isConvocation?: boolean;
+    }
   ): Promise<void> {
     try {
       const res = await fetch('/api/debate/messages', {
@@ -1374,7 +1493,8 @@ class ApiService {
 
   public async submitTieResolution(
     roundKey: string,
-    resolution: Omit<TieResolutionRecord, 'resolvedAt' | 'recordedByUserId'>
+    resolution: Omit<TieResolutionRecord, 'resolvedAt' | 'recordedByUserId'>,
+    roundId?: string
   ): Promise<TieResolutionRecord> {
     /*
      * P1-10: un `{success:false,error}` devuelto no es un guardado. La interfaz lo
@@ -1387,7 +1507,7 @@ class ApiService {
         method: 'POST',
         headers: this.getRequestHeaders(),
         credentials: 'same-origin',
-        body: JSON.stringify({ roundKey, resolution }),
+        body: JSON.stringify({ roundKey, roundId, resolution }),
       });
     } catch {
       this.isServerHealthy = false;
@@ -1403,7 +1523,7 @@ class ApiService {
       ...this.state,
       tieResolutions: {
         ...(this.state.tieResolutions || {}),
-        [roundKey]: data.resolution,
+        [roundId || roundKey]: data.resolution,
       },
     };
     this.notify();

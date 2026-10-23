@@ -30,12 +30,41 @@ Trabajo secuencial: cierra la etapa actual y revisa sus resultados antes de inic
 
 - Extraer cálculos a funciones de dominio puras y configuradas por rúbrica.
 - Validar criterios, pesos y decimales en el servidor; usar una sola política de redondeo.
+- Aislar identidad, quórum, podio, reglas de empate y exportaciones por ronda; las notas históricas sin `roundId` solo pueden pertenecer a la ronda legacy predeterminada y nunca se mezclan con rondas modernas. Las alertas de empate usan el tipo de la ronda seleccionada, no el tipo legacy de la modalidad.
+- Después del snapshot, toda autorización round-scoped (incluidos traslado, corrección administrativa, presencia, voto, debate y desempate) resuelve el panel desde la autoridad persistida de esa ronda. Las rutas legacy sin `roundId` solo pueden usar el panel vivo si no existe una ronda moderna ambigua; las rondas modernas deben enviar `roundId`.
+- Excepción de compatibilidad de migración: una ronda sintética legacy con panel vacío, sin snapshot y sin bloqueo puede usar el panel vigente de la modalidad. Un snapshot moderno es siempre autoritativo, incluso si su panel está vacío; cada endpoint conserva su propia política para operar sin jueces asignados. **La compatibilidad legacy NO es el modelo de autoridad de una ronda moderna**, y `snapshot presente y vacío` no equivale a `snapshot ausente`.
+- Autorización explícita: anónimo → **401**; juez fuera del panel → **403** (no se reinterpretó como 400 porque tests antiguos esperaran 400); juez autorizado → permitido según endpoint y estado de la ronda; mutación sobre ronda cerrada/publicada o ya resuelta → **409/403** según el contrato del endpoint.
+- Identidad de la resolución de empate: en una ronda moderna se registra bajo `selectedRound.id` (clave canónica, sin duplicados); solo los datos genuinamente legacy usan `${categoryId}_${modalityId}`. La resolución registrada debe ser una **permutación exacta** de los puestos afectados: `1,2,3,4` es válida; `1,1,3,4` es inválida → **400**. El jurado delibera el orden humano, pero el registro satisface el contrato estricto del motor.
+- Aislamiento histórico de configuración: rúbrica, catálogo de penalizaciones, escala y política quedan congelados por ronda/versión (`RoundSnapshot` + `rulesetVersionId`/`rubricVersionId`/`penaltyDefinitionIds`); una edición posterior del catálogo no reescribe rondas ya jugadas, y cada edición de certamen tiene su propio reglamento activo.
 - Mostrar progreso por juez y participante y evitar publicar ranking incompleto como definitivo.
 - Tratar ausencias conforme a política de competencia y confirmación autorizada, no como decisión global tomada por un único juez.
 - Detectar empates con precisión definida; anunciar empate a todos los jueces de la ronda; ofrecer solo los métodos aprobados por esa competencia (criterios prioritarios, ronda de desempate, deliberación u otro).
 - Hacer solicitudes de debate, votos, mensajes y alertas entidades/estados distintos. No cambiar votos al descartar una alerta.
 - Guardar historial de cambios y quién confirmó resultados.
 - **Salida:** tablas de casos de cálculo, empate, ausencia, falta de evaluación y cambios auditables.
+
+### Cierre formal de la etapa: Step 3E (Judge Panel & Quorum Enforcement)
+
+**STATUS:** READY / CLOSED
+**Implementation:** CLOSED
+**Verification:** PASS
+**B1 identidad de nota por ronda:** RESUELTO (`(roundId, dancerId, judgeId)`)
+**B2 resultados por ronda:** RESUELTO (sin agregación cruzada)
+**B3 aislamiento de configuración:** AISLADO (rúbrica/penalizaciones versionadas y congeladas por ronda)
+**B4 autoridad de panel:** RESUELTO Y VERIFICADO
+**Security:** PASS (sin bypass de autorización)
+**Deuda no bloqueante registrada:** DEF-01..DEF-04 en `PHASE 3 — STEP 3E.md`
+
+```text
+npm test 668/668 · test:all 669/669 · test:browser 1/1 · lint PASS · build PASS · Step 3E 52/52
+failures: 0 · cancelled: 0 · skipped: 0
+Evidencia y matriz de cierre B4 (20 filas): PHASE 3 — STEP 3E.md §15 y §19
+```
+
+**Puerta humana:** este cierre **no** autoriza Step 3F. Iniciar Step 3F (heats, scoring
+ponderado, multi-competencia, etc.) requiere **autorización humana explícita**. Si se
+detecta un defecto funcional, se reporta como `CLOSURE BLOCKER` y el estado vuelve a
+`NOT READY`.
 
 ## 4. Persistencia, concurrencia y funcionamiento sin internet
 

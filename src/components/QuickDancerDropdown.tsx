@@ -1,6 +1,8 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { Dancer, ScoreSubmission, isDancerOfficiallyAbsent } from '../types/scoring';
 import { formatScore } from '../utils/numberParser';
+import type { Round } from '../types/domain';
+import { findScoreIndex } from '../services/roundScope';
 import {
   ChevronDown,
   Search,
@@ -18,6 +20,8 @@ interface QuickDancerDropdownProps {
   selectedIndex: number;
   onSelectDancer: (index: number) => void;
   existingScores: ScoreSubmission[];
+  rounds?: Round[];
+  roundId?: string;
   currentUserId: string;
   onMarkAbsent?: (dancerId: string) => Promise<void>;
   showDorsal?: boolean;
@@ -28,6 +32,8 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
   selectedIndex,
   onSelectDancer,
   existingScores,
+  rounds,
+  roundId,
   currentUserId,
   onMarkAbsent,
   showDorsal = false,
@@ -60,9 +66,13 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
   // Map each dancer's current scoring status
   const dancerStatusList = useMemo(() => {
     return dancers.map((d, index) => {
-      const score = existingScores.find(
-        (s) => s.dancerId === d.id && s.judgeId === currentUserId
+      const scoreIndex = findScoreIndex(
+        existingScores,
+        { roundId, dancerId: d.id, judgeId: currentUserId },
+        rounds,
+        d.categoryId
       );
+      const score = scoreIndex >= 0 ? existingScores[scoreIndex] : undefined;
       const isAbsent = isDancerOfficiallyAbsent(d) || Boolean(score?.didNotShow);
       const isScored = !isAbsent && score !== undefined;
       const isPending = !isScored && !isAbsent;
@@ -77,7 +87,7 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
         isPending,
       };
     });
-  }, [dancers, existingScores, currentUserId]);
+  }, [dancers, existingScores, currentUserId, roundId, rounds]);
 
   // Status counts
   const pendingCount = useMemo(
@@ -156,11 +166,11 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
 
           <div className="truncate min-w-0">
             <div className="flex items-center gap-2">
-              <span className="text-[10px] uppercase font-bold text-slate-400 tracking-wider">
+              <span className="text-xs uppercase font-bold text-slate-400 tracking-wider">
                 Artista en Evaluación
               </span>
               {showDorsal && currentDancer.bibNumber && (
-                <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 font-mono text-[10px]">
+                <span className="px-1.5 py-0.2 rounded bg-slate-800 text-slate-300 font-mono text-xs">
                   #{currentDancer.bibNumber}
                 </span>
               )}
@@ -317,7 +327,7 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
           {/* List of Dancers */}
           <div className="flex-1 overflow-y-auto space-y-1.5 pr-1 max-h-[380px]">
             {filteredList.length === 0 ? (
-              <div className="py-8 text-center text-slate-500 text-xs bg-slate-950/50 rounded-2xl">
+              <div className="py-8 text-center text-slate-400 text-xs bg-slate-950/50 rounded-2xl">
                 No se encontraron artistas con ese criterio de búsqueda.
               </div>
             ) : (
@@ -356,18 +366,18 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
                     {/* Status & Quick Absent Trigger */}
                     <div className="flex items-center gap-2 shrink-0">
                       {item.isAbsent ? (
-                        <span className="px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-[10px] font-bold flex items-center gap-1">
+                        <span className="px-2 py-0.5 rounded-full bg-rose-950 text-rose-300 border border-rose-800 text-xs font-bold flex items-center gap-1">
                           <UserX className="w-3 h-3" />
                           <span>No se presentó (0 pts)</span>
                         </span>
                       ) : item.isScored ? (
-                        <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 text-[10px] font-mono font-bold flex items-center gap-1">
+                        <span className="px-2 py-0.5 rounded-full bg-emerald-950 text-emerald-300 border border-emerald-800 text-xs font-mono font-bold flex items-center gap-1">
                           <CheckCircle className="w-3 h-3" />
                           <span>{formatScore(item.score!.finalScore)} pts</span>
                         </span>
                       ) : (
                         <div className="flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-[10px] font-medium flex items-center gap-1">
+                          <span className="px-2 py-0.5 rounded-full bg-slate-800 text-slate-400 text-xs font-medium flex items-center gap-1">
                             <Clock className="w-3 h-3" />
                             <span>Pendiente</span>
                           </span>
@@ -376,7 +386,7 @@ export const QuickDancerDropdown: React.FC<QuickDancerDropdownProps> = ({
                             <button
                               type="button"
                               onClick={(e) => handleMarkAbsentClick(e, item.dancer.id)}
-                              className="px-2 py-0.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/80 text-[10px] font-bold transition active:scale-95 flex items-center gap-1"
+                              className="px-2 py-0.5 rounded-lg bg-rose-950/70 hover:bg-rose-900 text-rose-300 border border-rose-800/80 text-xs font-bold transition active:scale-95 flex items-center gap-1"
                               title="Marcar como inasistencia y asignar 0.00 pts"
                             >
                               <UserX className="w-3 h-3" />

@@ -54,15 +54,15 @@ export const PWAInstallButton: React.FC = () => {
               </p>
               <ol className="mt-3 space-y-2 text-xs text-slate-300">
                 <li className="flex items-start gap-2">
-                  <span className="flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 font-bold text-[10px] shrink-0">1</span>
+                  <span className="flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 font-bold text-xs shrink-0">1</span>
                   <span>Toca el botón <strong>Compartir</strong> en la barra inferior de Safari.</span>
                 </li>
                 <li className="flex items-start gap-2">
-                  <span className="flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 font-bold text-[10px] shrink-0">2</span>
+                  <span className="flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 font-bold text-xs shrink-0">2</span>
                   <span>Baja y selecciona <strong>Agregar al inicio</strong>.</span>
                 </li>
                 <li className="flex items-start gap-2">
-                  <span className="flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 font-bold text-[10px] shrink-0">3</span>
+                  <span className="flex items-center justify-center w-5 h-5 rounded-full bg-amber-500/20 text-amber-400 font-bold text-xs shrink-0">3</span>
                   <span>Confirma tocando <strong>Agregar</strong> arriba a la derecha.</span>
                 </li>
               </ol>

@@ -593,7 +593,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
 
                   <button
                     onClick={() => handleDeleteCategory(cat.id)}
-                    className="p-1 text-slate-500 hover:text-rose-400 transition"
+                    className="p-1 text-slate-400 hover:text-rose-400 transition"
                     title="Eliminar categoría"
                   >
                     <Trash2 className="w-4 h-4" />
@@ -649,7 +649,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           <div className="pt-2 border-t border-slate-800 w-full">
                             <div className="flex items-center justify-between mb-1">
                               <span className="text-[11px] font-semibold text-slate-300">Panel de Jueces:</span>
-                              <span className="text-[10px] text-amber-400 font-mono">
+                              <span className="text-xs text-amber-400 font-mono">
                                 {editingModJudges.length > 0
                                   ? `${editingModJudges.length} seleccionado(s)`
                                   : 'Sin panel (no se puede calificar)'}
@@ -657,7 +657,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </div>
                             <div className="flex flex-wrap gap-1 p-1 bg-slate-900 rounded-lg border border-slate-800 max-h-28 overflow-y-auto">
                               {users.filter((u) => u.role === 'judge').length === 0 ? (
-                                <span className="text-[10px] text-slate-500 italic p-1">
+                                <span className="text-xs text-slate-400 italic p-1">
                                   No hay jueces registrados
                                 </span>
                               ) : (
@@ -700,7 +700,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       ) : (
                         <>
                           <div className="flex items-center gap-2 truncate pr-2">
-                            <span className="text-[10px] text-slate-500 font-mono">
+                            <span className="text-xs text-slate-400 font-mono">
                               #{mod.order}
                             </span>
                             <span className="font-semibold text-slate-200 truncate">
@@ -708,7 +708,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             </span>
                             {mod.maxPenalty !== undefined && (
                               <span
-                                className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30"
+                                className="text-xs font-mono px-1.5 py-0.5 rounded bg-amber-500/10 text-amber-300 border border-amber-500/30"
                                 title={`Override para esta modalidad: ${mod.maxPenalty.toFixed(2)} pts`}
                               >
                                 {mod.maxPenalty.toFixed(2)}
@@ -716,14 +716,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                             )}
                             {Array.isArray(mod.assignedJudgeIds) && mod.assignedJudgeIds.length > 0 ? (
                               <span
-                                className="text-[9px] font-mono px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30"
+                                className="text-xs font-mono px-1.5 py-0.5 rounded bg-sky-500/10 text-sky-300 border border-sky-500/30"
                                 title={`Panel: ${mod.assignedJudgeIds.length} juez(ces)`}
                               >
                                 {mod.assignedJudgeIds.length} {mod.assignedJudgeIds.length === 1 ? 'juez' : 'jueces'}
                               </span>
                             ) : (
                               <span
-                                className="text-[9px] font-mono px-1 py-0.5 text-slate-500"
+                                className="text-xs font-mono px-1 py-0.5 text-slate-400"
                                 title="Sin panel específico asignado"
                               >
                                 Libre
@@ -738,14 +738,14 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                                 setNewModMaxPenalty(mod.maxPenalty !== undefined ? mod.maxPenalty.toFixed(2) : '');
                                 setEditingModJudges(Array.isArray(mod.assignedJudgeIds) ? [...mod.assignedJudgeIds] : []);
                               }}
-                              className="p-1 text-slate-500 hover:text-amber-400"
+                              className="p-1 text-slate-400 hover:text-amber-400"
                               title="Editar modalidad y límite"
                             >
                               <Edit2 className="w-3 h-3" />
                             </button>
                             <button
                               onClick={() => handleDeleteModality(cat.id, mod.id)}
-                              className="p-1 text-slate-500 hover:text-rose-400"
+                              className="p-1 text-slate-400 hover:text-rose-400"
                               title="Eliminar modalidad"
                             >
                               <Trash2 className="w-3 h-3" />
@@ -896,7 +896,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       </div>
 
                       <div className="flex items-center gap-3">
-                        <span className="text-[11px] text-slate-500 font-mono">
+                        <span className="text-[11px] text-slate-400 font-mono">
                           Rango: {effectiveMinScore.toFixed(2)} - {effectiveMaxScore.toFixed(2)}
                         </span>
                         <button
@@ -956,7 +956,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               className="p-5 rounded-2xl bg-slate-900 border border-slate-800 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-5 gap-3"
             >
               <div>
-                <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                <label className="text-xs text-slate-400 font-semibold block mb-1">
                   Dorsal / N°
                 </label>
                 <input
@@ -969,7 +969,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                <label className="text-xs text-slate-400 font-semibold block mb-1">
                   Nombre del Artista / Grupo
                 </label>
                 <input
@@ -983,7 +983,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                <label className="text-xs text-slate-400 font-semibold block mb-1">
                   Categoría
                 </label>
                 <select
@@ -1006,7 +1006,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                <label className="text-xs text-slate-400 font-semibold block mb-1">
                   Modalidad
                 </label>
                 <select
@@ -1025,7 +1025,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
               </div>
 
               <div>
-                <label className="text-[10px] text-slate-400 font-semibold block mb-1">
+                <label className="text-xs text-slate-400 font-semibold block mb-1">
                   Academia / País
                 </label>
                 <input
@@ -1088,20 +1088,20 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                       <td className="p-3">
                         {isOfficialAbsent ? (
                           <span
-                            className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                            className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-rose-500/20 text-rose-300 border border-rose-500/30"
                             title={`Ausencia oficial: ${d.officialAbsence?.reason || 'Sin motivo'} (Registrado por: ${d.officialAbsence?.confirmedByUserName || 'Admin'})`}
                           >
                             Ausente Oficial
                           </span>
                         ) : judgeReports.length > 0 ? (
                           <span
-                            className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                            className="inline-flex items-center px-2 py-0.5 rounded text-xs font-bold bg-amber-500/20 text-amber-300 border border-amber-500/30"
                             title={`${judgeReports.length} juez(ces) reportaron inasistencia preliminar`}
                           >
                             Reporte Juez ({judgeReports.length})
                           </span>
                         ) : (
-                          <span className="inline-flex items-center px-2 py-0.5 rounded text-[10px] font-medium bg-emerald-500/10 text-emerald-400">
+                          <span className="inline-flex items-center px-2 py-0.5 rounded text-xs font-medium bg-emerald-500/10 text-emerald-400">
                             En competencia
                           </span>
                         )}
@@ -1111,7 +1111,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           {onSetOfficialAbsence && (
                             <button
                               onClick={() => handleToggleOfficialAbsence(d)}
-                              className={`px-2 py-1 rounded text-[10px] font-semibold transition ${
+                              className={`px-2 py-1 rounded text-xs font-semibold transition ${
                                 isOfficialAbsent
                                   ? 'bg-slate-800 hover:bg-slate-700 text-slate-300'
                                   : 'bg-rose-950/40 hover:bg-rose-900/60 text-rose-300 border border-rose-900/50'
@@ -1123,7 +1123,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                           )}
                           <button
                             onClick={() => onDeleteDancer(d.id)}
-                            className="p-1 text-slate-500 hover:text-rose-400 transition"
+                            className="p-1 text-slate-400 hover:text-rose-400 transition"
                             title="Eliminar"
                           >
                             <Trash2 className="w-4 h-4" />
@@ -1198,7 +1198,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     placeholder="5.00"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-amber-400 focus:outline-hidden"
                   />
-                  <span className="text-[10px] text-slate-500 mt-1 block">
+                  <span className="text-xs text-slate-400 mt-1 block">
                     Escala mínima obligatoria para los jueces en la hoja de evaluación.
                   </span>
                 </div>
@@ -1215,7 +1215,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     placeholder="10.00"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-amber-400 focus:outline-hidden"
                   />
-                  <span className="text-[10px] text-slate-500 mt-1 block">
+                  <span className="text-xs text-slate-400 mt-1 block">
                     Límite superior por criterio.
                   </span>
                 </div>
@@ -1232,7 +1232,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
                     placeholder="3.00 (predeterminado)"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-amber-400 focus:outline-hidden"
                   />
-                  <span className="text-[10px] text-slate-500 mt-1 block">
+                  <span className="text-xs text-slate-400 mt-1 block">
                     Límite de deducción. Vacío hereda el valor por defecto (3.00).
                   </span>
                 </div>

@@ -639,6 +639,56 @@ describe('Fase 4: Cola Durable e Idempotente para Calificaciones y Ausencias Off
     assert.equal(absences.length, 1);
   });
 
+  it('7b. La ausencia offline envía la revisión de la nota vigente', async () => {
+    const queue = new SyncQueue(new MemoryQueueStorage());
+    const client = new ApiService();
+    client.setSyncQueue(queue);
+    client.setAllowNonDurableQueue(true);
+
+    const dancerId = 'dan-absent-revision';
+    const judgeId = 'usr-juez-1';
+    const absentKey = `absent_revision_${Date.now()}`;
+    client.getState().dancers = [
+      { id: dancerId, name: 'Participante de prueba', categoryId: 'cat-test', modalityId: 'mod-test' },
+    ];
+    client.getState().scores = [
+      {
+        id: 'existing-score',
+        dancerId,
+        judgeId,
+        judgeName: 'Juez de prueba',
+        criteriaScores: {},
+        totalCriteria: 8,
+        penalty: 0,
+        finalScore: 8,
+        timestamp: new Date().toISOString(),
+        confirmed: true,
+        revision: 7,
+      },
+    ];
+
+    const originalFetch = globalThis.fetch;
+    let absentPayload: Record<string, unknown> | undefined;
+    try {
+      globalThis.fetch = async (input, init = {}) => {
+        assert.equal(input, '/api/scores/absent');
+        absentPayload = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ success: true }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      };
+
+      await client.markDancerAbsent(dancerId, judgeId, 'Juez de prueba', [], absentKey);
+
+      assert.equal(absentPayload?.expectedRevision, 7);
+      assert.equal(absentPayload?.dancerId, dancerId);
+      assert.equal((await queue.getItem(absentKey))?.status, 'confirmed');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   it('8. Persistencia de idempotencia sobrevive al reinicio del servidor y no duplica operaciones', async () => {
     // 1. Enviar una operación con clave de idempotencia para dan-4 y juez3
     const judgeCookie = await loginJudge('juez3');

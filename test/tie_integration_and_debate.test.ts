@@ -430,27 +430,27 @@ describe('Integración de detectTies, Vista de Podio y Flujo de Debate', () => {
 
       // 1. Juez 2 (asignado, no convocante): RECIBE la alerta al sincronizar
       const judge2 = { id: 'usr-juez-2', role: 'judge' };
-      const notifyJudge2 = shouldNotifyJudgeOfConvocation(convMsg, judge2, syncState.categories);
+      const notifyJudge2 = shouldNotifyJudgeOfConvocation(convMsg, judge2, syncState.categories, { rounds: syncState.rounds, roundSnapshots: syncState.roundSnapshots });
       assert.equal(notifyJudge2, true, 'El Juez 2 (asignado al panel) debe recibir la alerta de convocatoria');
 
       // 2. Juez 3 (asignado, no convocante): RECIBE la alerta al sincronizar
       const judge3 = { id: 'usr-juez-3', role: 'judge' };
-      const notifyJudge3 = shouldNotifyJudgeOfConvocation(convMsg, judge3, syncState.categories);
+      const notifyJudge3 = shouldNotifyJudgeOfConvocation(convMsg, judge3, syncState.categories, { rounds: syncState.rounds, roundSnapshots: syncState.roundSnapshots });
       assert.equal(notifyJudge3, true, 'El Juez 3 (asignado al panel) debe recibir la alerta de convocatoria');
 
       // 3. Juez 1 (convocante): NO recibe alerta dirigida a sí mismo
       const judge1 = { id: 'usr-juez-1', role: 'judge' };
-      const notifyJudge1 = shouldNotifyJudgeOfConvocation(convMsg, judge1, syncState.categories);
+      const notifyJudge1 = shouldNotifyJudgeOfConvocation(convMsg, judge1, syncState.categories, { rounds: syncState.rounds, roundSnapshots: syncState.roundSnapshots });
       assert.equal(notifyJudge1, false, 'El Juez 1 (convocante) no debe ser alertado de su propia acción');
 
       // 4. Juez 4 (NO asignado al panel de mod-sal-3): NO recibe alerta
       const judge4 = { id: 'usr-juez-4', role: 'judge' };
-      const notifyJudge4 = shouldNotifyJudgeOfConvocation(convMsg, judge4, syncState.categories);
+      const notifyJudge4 = shouldNotifyJudgeOfConvocation(convMsg, judge4, syncState.categories, { rounds: syncState.rounds, roundSnapshots: syncState.roundSnapshots });
       assert.equal(notifyJudge4, false, 'Jueces no asignados al panel no deben recibir la notificación');
 
       // 5. Admin / Superadmin: NO reciben la alerta dirigida al panel
       const adminUser = { id: 'usr-admin', role: 'admin' };
-      const notifyAdmin = shouldNotifyJudgeOfConvocation(convMsg, adminUser, syncState.categories);
+      const notifyAdmin = shouldNotifyJudgeOfConvocation(convMsg, adminUser, syncState.categories, { rounds: syncState.rounds, roundSnapshots: syncState.roundSnapshots });
       assert.equal(notifyAdmin, false, 'Usuarios administradores no reciben la alerta directa de panel');
 
       // 6. El mensaje de convocatoria se mantiene en el historial (chat) como registro oficial

@@ -12,6 +12,7 @@ import {
   getEffectiveMaxScore,
   getEffectiveMaxPenalty,
 } from '../types/scoring';
+import type { Round, RoundSnapshot } from '../types/domain';
 import type {
   ExportFormat,
   ExportScope,
@@ -19,7 +20,9 @@ import type {
   ExportTable,
   ExportParticipantResultRecord,
 } from '../types/exportContracts';
-import { calculateRoundResults, RoundResultsSummary } from '../utils/roundResults';
+import { calculateSelectedRoundResults, RoundResultsSummary } from '../utils/roundResults';
+import { isLegacyDefaultRound } from '../services/roundScope';
+import { resolvePanelForModalityFromRounds } from '../services/judgePanelEngine';
 import {
   formatExportScore,
   getExportPositionLabel,
@@ -69,6 +72,9 @@ interface ResultsExportCenterProps {
   categories: Category[];
   dancers: Dancer[];
   scores: ScoreSubmission[];
+  /** Rondas canónicas: el panel del snapshot manda sobre el de la modalidad. */
+  rounds?: Round[];
+  roundSnapshots?: Record<string, RoundSnapshot>;
   competition?: CompetitionSettings;
   tieResolutions?: Record<string, TieResolutionRecord>;
   currentUser: User;
@@ -82,6 +88,8 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
   categories,
   dancers,
   scores,
+  rounds,
+  roundSnapshots,
   competition,
   tieResolutions,
   currentUser,
@@ -100,6 +108,7 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
   const [selectedModalityId, setSelectedModalityId] = useState<string>(
     initialModalityId || categories[0]?.modalities[0]?.id || ''
   );
+  const [selectedRoundId, setSelectedRoundId] = useState('');
 
   // Formato seleccionado
   const [selectedFormat, setSelectedFormat] = useState<ExportFormat>('xlsx');
@@ -202,6 +211,28 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
   const currentModality = useMemo(() => {
     return currentCategory?.modalities.find((m) => m.id === selectedModalityId) || currentCategory?.modalities[0];
   }, [currentCategory, selectedModalityId]);
+  const selectedModalityRounds = useMemo(
+    () =>
+      (rounds || []).filter(
+        (round) =>
+          round.modalityId === currentModality?.id &&
+          (!round.categoryId || round.categoryId === currentCategory?.id)
+      ),
+    [rounds, currentModality?.id, currentCategory?.id]
+  );
+  useEffect(() => {
+    if (selectedModalityRounds.some((round) => round.id === selectedRoundId)) return;
+    const active = selectedModalityRounds.find(
+      (round) => round.status === 'open' || round.status === 'scoring'
+    );
+    setSelectedRoundId(active?.id || selectedModalityRounds[0]?.id || '');
+  }, [selectedModalityRounds, selectedRoundId]);
+  const selectedRound =
+    selectedModalityRounds.find((round) => round.id === selectedRoundId) ||
+    selectedModalityRounds.find(
+      (round) => round.status === 'open' || round.status === 'scoring'
+    ) ||
+    selectedModalityRounds[0];
 
   // Regla canónica de dorsal para la selección activa
   const usesBib = useMemo(() => {
@@ -212,44 +243,85 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
   const summariesInScope = useMemo<RoundResultsSummary[]>(() => {
     if (categories.length === 0) return [];
 
-    const calculateForModality = (cat: Category, mod: Modality): RoundResultsSummary => {
+    const calculateForModality = (
+      cat: Category,
+      mod: Modality,
+      round?: Round
+    ): RoundResultsSummary => {
       const roundKey = `${cat.id}_${mod.id}`;
-      return calculateRoundResults({
+      return calculateSelectedRoundResults({
         category: cat,
         modality: mod,
         dancers,
         scores,
         competition,
-        tieResolution: tieResolutions?.[roundKey],
+        round,
+        judgePanel: resolvePanelForModalityFromRounds(mod.id, rounds, round?.id, roundSnapshots),
+        tieResolution:
+          (round ? tieResolutions?.[round.id] : undefined) ||
+          (!round || isLegacyDefaultRound(round, rounds)
+            ? tieResolutions?.[roundKey]
+            : undefined),
         options: {
           applyTieResolution: applyTieResolutions,
           includeUnassignedScoresIfNoPanel: true, // Para administradores en exportación
+          includeLegacyUnscopedScores: !round || isLegacyDefaultRound(round, rounds),
         },
       });
     };
 
     if (scope === 'modality') {
       if (!currentCategory || !currentModality) return [];
-      return [calculateForModality(currentCategory, currentModality)];
+      return [calculateForModality(currentCategory, currentModality, selectedRound)];
     }
 
     if (scope === 'category') {
       if (!currentCategory) return [];
-      return currentCategory.modalities.map((m) => calculateForModality(currentCategory, m));
+      return currentCategory.modalities.flatMap((mod) => {
+        const modalityRounds = (rounds || []).filter(
+          (round) =>
+            round.modalityId === mod.id &&
+            (!round.categoryId || round.categoryId === currentCategory.id)
+        );
+        return modalityRounds.length > 0
+          ? modalityRounds.map((round) => calculateForModality(currentCategory, mod, round))
+          : [calculateForModality(currentCategory, mod)];
+      });
     }
 
     if (scope === 'competition') {
       const all: RoundResultsSummary[] = [];
       for (const cat of categories) {
         for (const mod of cat.modalities) {
-          all.push(calculateForModality(cat, mod));
+          const modalityRounds = (rounds || []).filter(
+            (round) =>
+              round.modalityId === mod.id &&
+              (!round.categoryId || round.categoryId === cat.id)
+          );
+          if (modalityRounds.length > 0) {
+            all.push(...modalityRounds.map((round) => calculateForModality(cat, mod, round)));
+          } else {
+            all.push(calculateForModality(cat, mod));
+          }
         }
       }
       return all;
     }
 
     return [];
-  }, [scope, currentCategory, currentModality, categories, dancers, scores, competition, tieResolutions, applyTieResolutions]);
+  }, [
+    scope,
+    currentCategory,
+    currentModality,
+    categories,
+    dancers,
+    scores,
+    rounds,
+    competition,
+    tieResolutions,
+    applyTieResolutions,
+    selectedRound,
+  ]);
 
   // Resumen principal para vista previa
   const primarySummary = summariesInScope[0] || null;
@@ -284,6 +356,8 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
           competitionName: compName,
           categoryName: summary.categoryName,
           modalityName: summary.modalityName,
+          roundId: summary.roundId,
+          roundName: rounds?.find((round) => round.id === summary.roundId)?.name,
           roundType: summary.roundType,
           usesBibNumber: isBibNumberEnabled(competition, cat, mod),
           minScore: getEffectiveMinScore(competition, cat, mod),
@@ -441,7 +515,7 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
             <div>
               <h2 id="export-center-title" className="text-lg sm:text-xl font-black text-white tracking-tight flex items-center gap-2">
                 Centro Oficial de Exportación
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold uppercase tracking-wider">
+                <span className="text-xs font-mono px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 font-bold uppercase tracking-wider">
                   UX-006
                 </span>
               </h2>
@@ -588,6 +662,26 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
                 </div>
               )}
 
+              {scope === 'modality' && selectedModalityRounds.length > 0 && (
+                <div className="space-y-1.5">
+                  <label htmlFor="export-round-select" className="block text-xs font-medium text-slate-300">
+                    Ronda
+                  </label>
+                  <select
+                    id="export-round-select"
+                    value={selectedRound?.id || ''}
+                    onChange={(event) => setSelectedRoundId(event.target.value)}
+                    className="w-full min-h-[44px] px-3 py-2 rounded-xl bg-slate-800 border border-slate-700 text-slate-100 text-sm focus:ring-2 focus:ring-amber-400 focus:outline-hidden"
+                  >
+                    {selectedModalityRounds.map((round) => (
+                      <option key={round.id} value={round.id}>
+                        {round.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
               {/* Badge Informativo de Regla de Dorsales */}
               <div className="p-3 rounded-xl bg-slate-950/80 border border-slate-800 flex items-center justify-between text-xs">
                 <span className="text-slate-400">Regla Oficial de Dorsales:</span>
@@ -675,7 +769,7 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
 
               {/* Opciones Avanzadas */}
               <div className="p-4 rounded-2xl bg-slate-950/60 border border-slate-800/80 space-y-2.5">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">
+                <span className="text-xs font-bold text-slate-400 uppercase tracking-wider block">
                   Opciones y Metadatos de la Tabla
                 </span>
 
@@ -750,7 +844,7 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
                     Evaluados: <strong className="text-emerald-400">{primarySummary.evaluatedCount}</strong>
                   </span>
                   {primarySummary.tieResolutionApplied && (
-                    <span className="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 font-bold text-[10px]">
+                    <span className="px-2 py-0.5 rounded-full bg-purple-500/20 text-purple-300 font-bold text-xs">
                       Desempate Aplicado
                     </span>
                   )}
@@ -781,7 +875,7 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
                           <tr
                             key={r.dancer.id}
                             className={`transition hover:bg-slate-900/40 ${
-                              r.didNotShow ? 'text-slate-500 bg-slate-950/30' : r.isPodium ? 'text-white' : 'text-slate-300'
+                              r.didNotShow ? 'text-slate-400 bg-slate-950/30' : r.isPodium ? 'text-white' : 'text-slate-300'
                             }`}
                           >
                             <td className="py-2.5 px-3 font-semibold">
@@ -797,7 +891,7 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
                             )}
                             <td className="py-2.5 px-3 font-medium">
                               <div>{r.dancer.name}</div>
-                              <div className="text-[10px] text-slate-500">
+                              <div className="text-xs text-slate-400">
                                 {r.dancer.studioOrCountry || 'Independiente'}
                               </div>
                             </td>
@@ -818,7 +912,7 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
                       })
                     ) : (
                       <tr>
-                        <td colSpan={usesBib ? 7 : 6} className="py-8 text-center text-slate-500">
+                        <td colSpan={usesBib ? 7 : 6} className="py-8 text-center text-slate-400">
                           No hay participantes calificados en esta selección.
                         </td>
                       </tr>

@@ -25,6 +25,7 @@ import {
   getEffectiveMaxScore,
   isDancerOfficiallyAbsent,
 } from '../types/scoring';
+import type { Round, RoundType } from '../types/domain.ts';
 import {
   detectTies,
   TieDetectionResult,
@@ -38,20 +39,55 @@ export interface CalculateRoundResultsInput {
   scores: ScoreSubmission[];
   competition?: CompetitionSettings | null;
   tieResolution?: TieResolutionRecord | null;
+  /**
+   * Panel autoritativo de la ronda (Step 3E).
+   *
+   * Debe ser el panel congelado del `RoundSnapshot` cuando exista; si no, el panel
+   * vigente de la ronda. Sin este dato el motor cae al panel de la modalidad, lo que
+   * ignoraba los paneles por ronda e impedía reconstruir un resultado histórico con
+   * el panel que realmente calificó.
+   */
+  judgePanel?: string[];
+  /**
+   * Ronda canónica cuyos resultados se calculan (Step 3E-FIX, B2).
+   *
+   * Cuando está presente, SOLO se consumen notas cuya identidad de ronda coincida.
+   * Es la forma de impedir que preliminary, semifinal y final se contaminen entre sí.
+   * Si se omite, se conserva el comportamiento legacy (todas las notas de la
+   * modalidad) para no romper llamadas históricas ni datos sin rondas.
+   */
+  roundId?: string;
+  /** Tipo de la ronda seleccionada; prevalece sobre la configuración legacy de modalidad. */
+  roundType?: RoundType;
   options?: {
     decimals?: number;
     applyTieResolution?: boolean;
     includeUnassignedScoresIfNoPanel?: boolean;
+    /**
+     * Incluye notas sin `roundId` (previas a Step 3E) en el cálculo.
+     *
+     * Solo debe activarse cuando `roundId` apunta a la ronda legacy por defecto de
+     * la modalidad (`isLegacyDefaultRound`). Activarlo en una ronda moderna
+     * reintroduciría la contaminación que B2 corrige.
+     */
+    includeLegacyUnscopedScores?: boolean;
   };
 }
 
+export interface CalculateSelectedRoundResultsInput
+  extends Omit<CalculateRoundResultsInput, 'roundId' | 'roundType'> {
+  round?: Pick<Round, 'id' | 'type'>;
+}
+
 export interface RoundResultsSummary {
+  /** Ronda calculada; `undefined` en la ruta legacy sin rondas. */
+  roundId?: string;
   roundKey: string;
   categoryId: string;
   categoryName: string;
   modalityId: string;
   modalityName: string;
-  roundType?: 'preliminary' | 'semifinal' | 'final';
+  roundType?: RoundType;
   hasAssignedPanel: boolean;
   assignedJudgeIds: string[];
   assignedJudgeCount: number;
@@ -80,16 +116,37 @@ export function calculateRoundResults(input: CalculateRoundResultsInput): RoundR
   const categoryId = category?.id || '';
   const modalityId = modality?.id || '';
   const roundKey = `${categoryId}_${modalityId}`;
+  const roundId = typeof input.roundId === 'string' && input.roundId.trim() ? input.roundId.trim() : undefined;
+  const includeLegacyUnscoped = options?.includeLegacyUnscopedScores === true;
+
+  /*
+   * Filtro de ronda (B2). Antes esta función agregaba todas las notas de la
+   * modalidad y una nota de semifinal sumaba en la final. Con `roundId` la
+   * pertenencia es explícita: la nota debe declarar esa ronda o, si es histórica
+   * sin ronda, solo cuenta cuando el cálculo apunta a la ronda legacy por defecto
+   * y el llamador lo autorizó.
+   */
+  const scopedScores = roundId
+    ? (scores || []).filter((s) => s.roundId === roundId || (includeLegacyUnscoped && !s.roundId))
+    : scores;
+  const scoresInScope = scopedScores || [];
   const categoryName = category?.name || '';
   const modalityName = modality?.name || '';
-  const roundType = modality?.roundType;
+  const roundType = input.roundType ?? modality?.roundType;
 
   // Filtrar participantes que pertenecen a esta categoría y modalidad
   const roundDancers = (dancers || []).filter(
     (d) => d.categoryId === categoryId && d.modalityId === modalityId
   );
 
-  const assignedJudgeIds = Array.isArray(modality?.assignedJudgeIds) ? modality.assignedJudgeIds : [];
+  const explicitPanel = Array.isArray(input.judgePanel)
+    ? input.judgePanel.filter((id): id is string => typeof id === 'string' && id.trim().length > 0)
+    : [];
+  const assignedJudgeIds = Array.isArray(input.judgePanel)
+    ? explicitPanel
+    : Array.isArray(modality?.assignedJudgeIds)
+    ? modality.assignedJudgeIds
+    : [];
   const hasAssignedPanel = assignedJudgeIds.length > 0;
   const assignedJudgeCount = assignedJudgeIds.length;
 
@@ -106,6 +163,7 @@ export function calculateRoundResults(input: CalculateRoundResultsInput): RoundR
       decimals,
     });
     return {
+      roundId,
       roundKey,
       categoryId,
       categoryName,
@@ -136,9 +194,9 @@ export function calculateRoundResults(input: CalculateRoundResultsInput): RoundR
   const rawList: DancerResult[] = roundDancers.map((dancer) => {
     // Si no hay panel asignado y no se solicita explícitamente incluir jueces no asignados, no se computan notas
     const dancerScores = hasAssignedPanel
-      ? scores.filter((s) => s.dancerId === dancer.id && assignedJudgeIds.includes(s.judgeId))
+      ? scoresInScope.filter((s) => s.dancerId === dancer.id && assignedJudgeIds.includes(s.judgeId))
       : includeUnassigned
-      ? scores.filter((s) => s.dancerId === dancer.id)
+      ? scoresInScope.filter((s) => s.dancerId === dancer.id)
       : [];
 
     const judgeBreakdown = dancerScores.map((s) => {
@@ -310,6 +368,7 @@ export function calculateRoundResults(input: CalculateRoundResultsInput): RoundR
   });
 
   return {
+    roundId,
     roundKey,
     categoryId,
     categoryName,
@@ -331,4 +390,19 @@ export function calculateRoundResults(input: CalculateRoundResultsInput): RoundR
     unscoredCount,
     tieResolutionApplied,
   };
+}
+
+/**
+ * Adapts the selected domain round to the canonical results engine so its identity
+ * and type stay in sync for both ranking and round-specific tie rules.
+ */
+export function calculateSelectedRoundResults(
+  input: CalculateSelectedRoundResultsInput
+): RoundResultsSummary {
+  const { round, ...resultsInput } = input;
+  return calculateRoundResults({
+    ...resultsInput,
+    roundId: round?.id,
+    roundType: round?.type,
+  });
 }

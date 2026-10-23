@@ -104,6 +104,8 @@ export function createOfficialResultsExportTable(
       studioOrCountry: r.dancer.studioOrCountry || 'Independiente',
       categoryName: r.categoryName || ctx.categoryName || '',
       modalityName: r.modalityName || ctx.modalityName || '',
+      roundId: ctx.roundId,
+      roundName: ctx.roundName,
       judgeCount: r.judgeCount,
       totalAccumulated: r.totalAccumulated,
       totalPenalties: r.totalPenalties,
@@ -156,6 +158,12 @@ export function createOfficialResultsExportTable(
       align: 'left',
     },
     {
+      id: 'round',
+      header: 'Ronda',
+      value: (row) => row.roundName || row.roundId || 'Sin ronda (legacy)',
+      align: 'left',
+    },
+    {
       id: 'studio',
       header: 'Academia / Escuela / País',
       value: (row) => row.studioOrCountry || 'Independiente',
@@ -203,12 +211,12 @@ export function createOfficialResultsExportTable(
   }
 
   // Nombre de hoja seguro (máximo 31 caracteres para compatibilidad Excel)
-  const rawSheetName = `Resultados_${ctx.modalityName || ctx.categoryName || 'Ronda'}`;
+  const rawSheetName = `Resultados_${ctx.modalityName || ctx.categoryName || 'Ronda'}_${ctx.roundName || ctx.roundId || 'legacy'}`;
   const sheetName = sanitizeFilename(rawSheetName, 'Resultados').slice(0, 31);
 
   return {
-    id: `table_${summary.roundKey}`,
-    title: `Resultados Oficiales - ${ctx.categoryName || ''} ${ctx.modalityName || ''}`.trim(),
+    id: `table_${summary.roundKey}_${summary.roundId || 'legacy'}`,
+    title: `Resultados Oficiales - ${ctx.categoryName || ''} ${ctx.modalityName || ''} ${ctx.roundName || ctx.roundId || ''}`.trim(),
     sheetName,
     columns,
     rows,
@@ -261,6 +269,8 @@ export function createOfficialJsonExport(
         studioOrCountry: r.dancer.studioOrCountry || 'Independiente',
         categoryName: r.categoryName || ctx.categoryName || '',
         modalityName: r.modalityName || ctx.modalityName || '',
+        roundId: ctx.roundId,
+        roundName: ctx.roundName,
       },
       scores: {
         criteriaAccumulated: r.totalAccumulated,
@@ -312,6 +322,8 @@ export function createOfficialJsonExport(
       categoryName: summary.categoryName,
       modalityId: summary.modalityId,
       modalityName: summary.modalityName,
+      roundId: summary.roundId,
+      roundName: ctx.roundName,
       roundType: summary.roundType,
     },
     summary: {
@@ -421,6 +433,7 @@ export function generateOfficialPrintHtml(
       : summary.roundType === 'preliminary'
       ? 'Ronda Preliminar'
       : 'Ronda Regular';
+  const roundTitle = ctx.roundName || ctx.roundId || roundTypeLabel;
 
   const rowsHtml = results
     .map((r) => {
@@ -441,7 +454,7 @@ export function generateOfficialPrintHtml(
           )}</td>`
         : '';
 
-      const rowClass = r.didNotShow ? 'bg-slate-50 text-slate-500' : r.isPodium ? 'font-semibold bg-amber-50/40' : '';
+      const rowClass = r.didNotShow ? 'bg-slate-50 text-slate-400' : r.isPodium ? 'font-semibold bg-amber-50/40' : '';
 
       return `
         <tr class="${rowClass}">
@@ -494,6 +507,7 @@ export function generateOfficialPrintHtml(
       </div>
 
       <div class="meta-grid">
+        <div><strong>Ronda:</strong> ${escapeHtml(roundTitle)}</div>
         <div><strong>Tipo de Ronda:</strong> ${roundTypeLabel}</div>
         <div><strong>Fecha de Emisión:</strong> ${new Date(ctx.generatedAt).toLocaleString()}</div>
         <div><strong>Regla de Dorsales:</strong> ${ctx.usesBibNumber ? 'Con Dorsal Oficial' : 'Sin Dorsal (Modo Salsa)'}</div>

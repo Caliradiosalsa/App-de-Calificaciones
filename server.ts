@@ -32,7 +32,7 @@ import {
 } from './src/types/scoring.ts';
 import { detectTies, roundToPrecision } from './src/utils/scoringCalculations.ts';
 import { calculateRoundResults } from './src/utils/roundResults.ts';
-import type { AuditActionType, AuditLogEntry } from './src/types/domain.ts';
+import type { AuditActionType, AuditLogEntry, Rubric, RubricCriterion, Round } from './src/types/domain.ts';
 import {
   ServerUser,
   hashPassword,
@@ -64,7 +64,89 @@ import {
   atomicWriteFileSync,
   verifyBackup,
   restoreDatabaseFromBackup,
+  migrateStateV1ToV2,
 } from './src/server/persistence.ts';
+import {
+  createCompetition,
+  updateCompetition,
+  deactivateCompetition,
+  safeDeleteCompetition,
+  createEdition,
+  updateEdition,
+  activateEdition,
+  deactivateEdition,
+  archiveEdition,
+  safeDeleteEdition,
+  createRuleset,
+  updateRuleset,
+  archiveRuleset,
+  safeDeleteRuleset,
+  createRulesetVersion,
+  updateRulesetVersion,
+  activateRulesetVersion,
+  lockRulesetVersion,
+  cloneRulesetVersion,
+  archiveRulesetVersion,
+  safeDeleteRulesetVersion,
+  resolveCompetitionConfiguration,
+  ActorContext,
+} from './src/services/competitionEngine.ts';
+import {
+  validateRubricPayload,
+  validateRubricCriterionPayload,
+  isRubricLocked,
+  canDeleteRubric,
+  canDeleteRubricCriterion,
+  createRubric,
+  updateRubric,
+  lockRubric,
+  safeDeleteRubric,
+  cloneRubric,
+  createRubricCriterion,
+  updateRubricCriterion,
+  activateRubricCriterion,
+  deactivateRubricCriterion,
+  safeDeleteRubricCriterion,
+  reorderRubricCriteria,
+  resolveEffectiveRubric,
+} from './src/services/rubricCriteriaEngine.ts';
+import {
+  canonicalPenaltyId,
+  createPenaltyDefinition,
+  updatePenaltyDefinition,
+  activatePenaltyDefinition,
+  deactivatePenaltyDefinition,
+  archivePenaltyDefinition,
+  deletePenaltyDefinition,
+  reorderPenaltyDefinitions,
+  resolveEffectivePenaltyCatalog,
+  validateJudgePenaltySubmission,
+} from './src/services/penaltyDefinitionEngine.ts';
+import {
+  isJudgeEligible,
+  validateQuorumRequirement,
+  validateJudgePanelPayload,
+  isRoundPanelLocked,
+  getRoundById,
+  resolveEffectiveRoundPanel,
+  createRound,
+  updateRound,
+  deleteRound,
+  updateJudgePanel,
+  lockJudgePanel,
+  updateQuorumRequirement,
+  openRound,
+  evaluateRoundQuorumStatus,
+  closeRound,
+  finalizeRound,
+  reopenRound,
+  overrideQuorumEmergency,
+  validateJudgeScoringAuthorization,
+  JudgePanelDomainError,
+  JudgePanelImmutabilityError,
+  QuorumNotSatisfiedError,
+} from './src/services/judgePanelEngine.ts';
+import { findScoreIndex, isLegacyDefaultRound, resolveScoringRound } from './src/services/roundScope.ts';
 import {
   migrateJsonToSqlite,
   verifySqliteDatabase,
@@ -158,6 +240,184 @@ export function resolveRoundByKey(
   return null;
 }
 
+interface RoundPanelAuthority {
+  category: Category;
+  modality: Modality;
+  round?: Round;
+  roundKey: string;
+  panel: string[];
+  panelSource: 'round_snapshot' | 'round_panel' | 'modality_fallback';
+}
+
+function resolveRoundPanelAuthority(
+  state: AppDatabaseState,
+  input: {
+    roundId?: unknown;
+    roundKey?: unknown;
+    categoryId?: unknown;
+    modalityId?: unknown;
+  }
+): { authority?: RoundPanelAuthority; error?: string; statusCode?: number } {
+  let round: Round | undefined;
+  let category: Category | undefined;
+  let modality: Modality | undefined;
+
+  /*
+   * `input.roundId` es `unknown` a propósito: es un dato del cuerpo de la petición y
+   * por eso se valida en ejecución. El estrechamiento se resuelve UNA vez en una
+   * constante local: dentro del callback de `find` TypeScript ya no narrowea la
+   * propiedad mutable `input.roundId`, y el acceso volvía a ser `unknown`.
+   */
+  const declaredRoundId = typeof input.roundId === 'string' ? input.roundId.trim() : '';
+
+  if (input.roundId !== undefined && !declaredRoundId) {
+    return { error: 'roundId debe ser una cadena no vacía.', statusCode: 400 };
+  }
+
+  if (declaredRoundId) {
+    round = state.rounds?.find((candidate) => candidate.id === declaredRoundId);
+    if (!round) {
+      return { error: 'La ronda indicada no existe.', statusCode: 404 };
+    }
+    category = round.categoryId
+      ? state.categories.find((candidate) => candidate.id === round!.categoryId)
+      : state.categories.find((candidate) =>
+          candidate.modalities.some((item) => item.id === round!.modalityId)
+        );
+    modality = category?.modalities.find((item) => item.id === round!.modalityId);
+    if (!category || !modality) {
+      return { error: 'La ronda no pertenece a una categoría y modalidad válidas.', statusCode: 404 };
+    }
+
+    const canonicalRoundKey = `${category.id}_${modality.id}`;
+    if (
+      (input.categoryId !== undefined && input.categoryId !== category.id) ||
+      (input.modalityId !== undefined && input.modalityId !== modality.id) ||
+      (input.roundKey !== undefined && input.roundKey !== canonicalRoundKey)
+    ) {
+      return {
+        error: 'La ronda indicada no coincide con la categoría o modalidad solicitada.',
+        statusCode: 403,
+      };
+    }
+  } else {
+    const resolved = input.roundKey !== undefined
+      ? resolveRoundByKey(state.categories, input.roundKey)
+      : (() => {
+          const foundCategory = state.categories.find((candidate) => candidate.id === input.categoryId);
+          const foundModality = foundCategory?.modalities.find((item) => item.id === input.modalityId);
+          return foundCategory && foundModality
+            ? { category: foundCategory, modality: foundModality }
+            : null;
+        })();
+    category = resolved?.category;
+    modality = resolved?.modality;
+    if (!category || !modality) {
+      return { error: 'La categoría o modalidad no existe.', statusCode: 404 };
+    }
+    if (
+      (input.categoryId !== undefined && input.categoryId !== category.id) ||
+      (input.modalityId !== undefined && input.modalityId !== modality.id)
+    ) {
+      return {
+        error: 'La categoría o modalidad solicitada no coincide con la ronda indicada.',
+        statusCode: 403,
+      };
+    }
+
+    const canonicalRoundKey = `${category.id}_${modality.id}`;
+    const matchingRounds = (state.rounds || []).filter(
+      (candidate) =>
+        candidate.modalityId === modality!.id &&
+        (!candidate.categoryId || candidate.categoryId === category!.id)
+    );
+    const legacyRoundId = `round-${category.id}-${modality.id}`;
+    const hasModernRound = matchingRounds.some(
+      (candidate) =>
+        candidate.id !== legacyRoundId ||
+        candidate.legacyRoundKey !== canonicalRoundKey ||
+        candidate.rulesetVersionId !== 'ruleset-legacy-v1' ||
+        Boolean(candidate.isPanelLocked) ||
+        Boolean(candidate.snapshot || state.roundSnapshots?.[candidate.id])
+    );
+    if (hasModernRound) {
+      return {
+        error: 'roundId es obligatorio porque existe una ronda moderna para esta modalidad.',
+        statusCode: 400,
+      };
+    }
+    round = matchingRounds.find(
+      (candidate) =>
+        candidate.id === legacyRoundId &&
+        candidate.legacyRoundKey === canonicalRoundKey
+    );
+  }
+
+  if (!category || !modality) {
+    return { error: 'La ronda o modalidad no existe.', statusCode: 404 };
+  }
+
+  const resolvedRoundPanel = round ? resolveEffectiveRoundPanel(round.id, state) : undefined;
+  const resolvedPanel = resolvedRoundPanel
+    ? resolvedRoundPanel.panel.assignedJudgeIds
+    : modality.assignedJudgeIds;
+  const panel = Array.isArray(resolvedPanel) ? resolvedPanel : [];
+
+  return {
+    authority: {
+      category,
+      modality,
+      round,
+      roundKey: `${category.id}_${modality.id}`,
+      panel: [...panel],
+      panelSource: resolvedRoundPanel?.source || 'modality_fallback',
+    },
+  };
+}
+
+/**
+ * Family C / Q1: decisión de acceso de un juez a una operación con panel de ronda.
+ *
+ * El panel vacío NO se interpreta igual en todos los casos:
+ * - Panel de MODALIDAD (fallback legacy) vacío → la modalidad nunca configuró panel y se
+ *   conserva el comportamiento histórico establecido (sin restricción por pertenencia).
+ * - Panel MODERNO (snapshot o panel de la propia ronda) vacío → es autoritativo: NO cae
+ *   al panel vivo de la modalidad y no autoriza a nadie.
+ * - Panel no vacío → la pertenencia se exige siempre (403 si queda fuera).
+ */
+type PanelAccessDecision = { kind: 'allow' } | { kind: 'deny_outside' } | { kind: 'deny_unconfigured' };
+
+function classifyPanelAccess(authority: RoundPanelAuthority, userId: string): PanelAccessDecision {
+  if (authority.panel.length > 0) {
+    return authority.panel.includes(userId) ? { kind: 'allow' } : { kind: 'deny_outside' };
+  }
+  // `modality_fallback` solo se emite cuando la autoridad resolvió contra la modalidad
+  // (ronda legacy sintetizada sin panel propio): ahí el panel vacío es "sin configurar"
+  // y la política legacy lo tolera. Un snapshot/panel moderno vacío jamás llega aquí.
+  return authority.panelSource === 'modality_fallback' ? { kind: 'allow' } : { kind: 'deny_unconfigured' };
+}
+
+/**
+ * Family B / Q4: tipo de ronda efectivo, distinguiendo moderno de legacy.
+ *
+ * - Ronda MODERNA autoritativa → manda el `type` persistido en la ronda.
+ * - Ronda LEGACY sintetizada por la migración → el `type: 'final'` que la migración
+ *   inventó NO debe enmascarar la configuración de la modalidad; manda `modality.roundType`.
+ *
+ * Se resuelve aquí (capa de tipo efectivo) y no reescribiendo datos históricos, para no
+ * alterar la migración persistida ni crear un segundo sistema de tipo de ronda.
+ */
+function resolveEffectiveRoundType(
+  round: Round | undefined,
+  modality: Modality,
+  rounds: Round[] | undefined
+) {
+  if (round && !isLegacyDefaultRound(round, rounds)) {
+    return round.type ?? modality.roundType;
+  }
+  return modality.roundType;
+}
+
 const MAX_CRITERIA_PER_SCORE = 100;
 /**
  * Techo de la escala configurable. No es la escala por defecto (esa vive en la
@@ -185,7 +445,8 @@ export function validateCriteriaScores(
   rawCriteria: unknown,
   state: AppDatabaseState,
   category?: Category,
-  modality?: Modality
+  modality?: Modality,
+  explicitRubric?: Rubric
 ): { valid: true; average: number; normalized: Record<string, number> } | { valid: false; error: string } {
   if (
     !rawCriteria ||
@@ -205,9 +466,40 @@ export function validateCriteriaScores(
     };
   }
 
-  const activeCriteriaIds = new Set(
-    (state.criteria || []).filter((c) => c.active !== false).map((c) => canonicalCriterionId(c.id))
-  );
+  // 1. Resolver la rúbrica efectiva para la modalidad / categoría
+  const effectiveRubric: Rubric | undefined =
+    explicitRubric ||
+    resolveEffectiveRubric(state, {
+      categoryId: category?.id,
+      modalityId: modality?.id,
+    });
+
+  const activeCriteriaMap = new Map<string, { scaleMin: number; scaleMax: number; name: string }>();
+
+  if (effectiveRubric?.criteria && Array.isArray(effectiveRubric.criteria)) {
+    for (const c of effectiveRubric.criteria) {
+      if (c.active !== false) {
+        activeCriteriaMap.set(canonicalCriterionId(c.id), {
+          scaleMin: c.scaleMin,
+          scaleMax: c.scaleMax,
+          name: c.name,
+        });
+      }
+    }
+  } else if (state.criteria && state.criteria.length > 0) {
+    const defaultMin = getEffectiveMinScore(state, category, modality);
+    const defaultMax = getEffectiveMaxScore(state, category, modality);
+    for (const c of state.criteria) {
+      if (c.active !== false) {
+        activeCriteriaMap.set(canonicalCriterionId(c.id), {
+          scaleMin: defaultMin,
+          scaleMax: defaultMax,
+          name: c.name,
+        });
+      }
+    }
+  }
+
   const effectiveMaxScore = getEffectiveMaxScore(state, category, modality);
   const normalized: Record<string, number> = {};
   let sum = 0;
@@ -215,8 +507,7 @@ export function validateCriteriaScores(
   for (const [criterionId, rawValue] of entries) {
     const canonicalId = canonicalCriterionId(criterionId);
 
-    // `crit1` y `crit-1` son el mismo criterio: aceptar ambos permitía duplicarlo y
-    // falsear el promedio con menos criterios reales de los configurados.
+    // Duplicados
     if (Object.prototype.hasOwnProperty.call(normalized, canonicalId)) {
       return {
         valid: false,
@@ -224,10 +515,8 @@ export function validateCriteriaScores(
       };
     }
 
-    // Cuando el rubric está configurado, sus ids son la lista blanca. Si no hay rubric
-    // (base sin criterios), se acepta cualquier clave pero se mantienen las validaciones
-    // de tipo y rango, que son las que cierran el vector real.
-    if (activeCriteriaIds.size > 0 && !activeCriteriaIds.has(canonicalId)) {
+    // Comprobar pertenencia a la lista blanca si hay criterios activos definidos
+    if (activeCriteriaMap.size > 0 && !activeCriteriaMap.has(canonicalId)) {
       return {
         valid: false,
         error: `Criterio desconocido o inactivo en criteriaScores: "${criterionId}".`,
@@ -245,10 +534,14 @@ export function validateCriteriaScores(
         error: `La puntuación del criterio "${criterionId}" no puede tener más de dos decimales.`,
       };
     }
-    if (rawValue < 0 || rawValue > effectiveMaxScore) {
+
+    const bounds = activeCriteriaMap.get(canonicalId);
+    const criterionMax = bounds?.scaleMax ?? effectiveMaxScore;
+
+    if (rawValue < 0 || rawValue > criterionMax) {
       return {
         valid: false,
-        error: `La puntuación del criterio "${criterionId}" debe estar entre 0.00 y ${effectiveMaxScore.toFixed(2)}.`,
+        error: `La puntuación del criterio "${criterionId}" debe estar entre 0.00 y ${criterionMax.toFixed(2)}.`,
       };
     }
     normalized[canonicalId] = rawValue;
@@ -256,10 +549,8 @@ export function validateCriteriaScores(
   }
 
   // P0-3: con rúbrica configurada, el conjunto enviado debe ser EXACTAMENTE el activo.
-  // Validar solo las claves presentes permitía calificar 10 criterios con una sola nota
-  // y que el promedio resultante se presentara como calificación completa.
-  if (activeCriteriaIds.size > 0) {
-    const missing = [...activeCriteriaIds].filter((id) => !(id in normalized));
+  if (activeCriteriaMap.size > 0) {
+    const missing = [...activeCriteriaMap.keys()].filter((id) => !(id in normalized));
     if (missing.length > 0) {
       return {
         valid: false,
@@ -503,7 +794,7 @@ export function migrateState(rawState: any, isProduction: boolean, skipDemoSeed:
     users = initializeUsers(isProduction, skipDemoSeed);
   }
 
-  return {
+  const base: any = {
     competition:
       typeof rawState.competition === 'object' && rawState.competition !== null
         ? rawState.competition
@@ -530,7 +821,18 @@ export function migrateState(rawState: any, isProduction: boolean, skipDemoSeed:
     auditLog: Array.isArray(rawState.auditLog) ? rawState.auditLog : [],
     scoreReviewRequests: Array.isArray(rawState.scoreReviewRequests) ? rawState.scoreReviewRequests : [],
     version: rawState.version || 1,
+    schemaVersion: rawState.schemaVersion,
+    competitions: rawState.competitions,
+    editions: rawState.editions,
+    rulesets: rawState.rulesets,
+    rulesetVersions: rawState.rulesetVersions,
+    rubrics: rawState.rubrics,
+    penaltyDefinitions: rawState.penaltyDefinitions,
+    rounds: rawState.rounds,
+    roundSnapshots: rawState.roundSnapshots,
   };
+
+  return migrateStateV1ToV2(base);
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -999,17 +1301,26 @@ export function createApp(options: CreateAppOptions = {}) {
       const category = appState.categories.find((c) => c.id === dancer.categoryId);
       const modality = category?.modalities.find((m) => m.id === dancer.modalityId);
 
-      if (!modality || !Array.isArray(modality.assignedJudgeIds) || modality.assignedJudgeIds.length === 0) {
-        res.status(400).json({
-          error: 'No se pueden registrar calificaciones: la modalidad no tiene un panel de jueces configurado.',
-        });
+      const roundResolution = resolveScoringRound(
+        appState,
+        dancer.modalityId,
+        submission.roundId,
+        dancer.categoryId
+      );
+      if (roundResolution.error) {
+        res.status(roundResolution.statusCode || 400).json({ error: roundResolution.error });
         return;
       }
-
-      const judgeIdToValidate = submission.judgeId;
-      if (!judgeIdToValidate || !modality.assignedJudgeIds.includes(judgeIdToValidate)) {
-        res.status(403).json({
-          error: 'El juez no está asignado al panel de esta modalidad y no puede emitir calificaciones.',
+      const targetRoundIdOrModality = roundResolution.round?.id || dancer.modalityId;
+      const judgeAuth = validateJudgeScoringAuthorization(
+        targetRoundIdOrModality,
+        submission.judgeId,
+        appState,
+        { dancerId: dancer.id, modalityId: dancer.modalityId, categoryId: dancer.categoryId }
+      );
+      if (!judgeAuth.authorized) {
+        res.status(judgeAuth.statusCode || 403).json({
+          error: judgeAuth.error,
         });
         return;
       }
@@ -1069,9 +1380,40 @@ export function createApp(options: CreateAppOptions = {}) {
           return;
         }
 
-        if (rawPenalty > 0 && rawPenalty < 0.30) {
+        // Dynamic minimum penalty derived from effective policy, falling back to 0.30 for legacy unconfigured state
+        const effectiveConfig = resolveCompetitionConfiguration(appState, { roundId: dancer.modalityId });
+        const policyMinPenalty = effectiveConfig?.penaltyPolicy?.minPenalty;
+        const effectiveMinPenalty = policyMinPenalty !== undefined ? policyMinPenalty : 0.30;
+
+        // Validación autoritativa y anti-falsificación si se especifica penaltyDefinitionId
+        const penaltyDefId = (submission as any).penaltyDefinitionId;
+        if (penaltyDefId) {
+          const penaltyCatalog = effectiveConfig?.penaltyCatalog || appState.penaltyDefinitions || [];
+          const canonPenId = canonicalPenaltyId(penaltyDefId);
+          const authorDef = penaltyCatalog.find((d) => d.id === canonPenId);
+          if (!authorDef) {
+            res.status(400).json({
+              error: `La penalización "${penaltyDefId}" no existe en el catálogo reglamentario de esta ronda.`,
+            });
+            return;
+          }
+          if (authorDef.active === false || authorDef.status === 'deactivated' || authorDef.status === 'archived') {
+            res.status(400).json({
+              error: `La falta reglamentaria "${authorDef.name}" (${authorDef.code}) está inactiva o archivada y no puede ser aplicada.`,
+            });
+            return;
+          }
+          if (Math.abs(rawPenalty - authorDef.deduction) > 0.001) {
+            res.status(400).json({
+              error: `Deducción falsificada detectada: la falta "${authorDef.name}" tiene una deducción reglamentaria de ${authorDef.deduction.toFixed(2)}, pero se envió ${rawPenalty.toFixed(2)}.`,
+            });
+            return;
+          }
+        }
+
+        if (rawPenalty > 0 && effectiveMinPenalty > 0 && rawPenalty < effectiveMinPenalty) {
           res.status(400).json({
-            error: 'La penalización mínima es 0.30 (o 0.00 sin penalización).',
+            error: `La penalización mínima es ${effectiveMinPenalty.toFixed(2)} (o 0.00 sin penalización).`,
           });
           return;
         }
@@ -1110,6 +1452,10 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const newSubmission: ScoreSubmission = {
         ...submission,
+        // Se persiste el id canónico de la ronda resuelta (nunca la clave cruda del
+        // cliente). Es lo que permite que el quórum cuente notas por ronda y no por
+        // modalidad cuando una modalidad tiene varias rondas.
+        ...(judgeAuth.roundId ? { roundId: judgeAuth.roundId } : {}),
         criteriaScores: submissionCriteriaScores,
         totalCriteria,
         penalty,
@@ -1123,8 +1469,15 @@ export function createApp(options: CreateAppOptions = {}) {
       };
 
       // Atomic update or insert
-      const idx = appState.scores.findIndex(
-        (s) => s.dancerId === newSubmission.dancerId && s.judgeId === newSubmission.judgeId
+      const idx = findScoreIndex(
+        appState.scores,
+        {
+          roundId: judgeAuth.roundId,
+          dancerId: newSubmission.dancerId,
+          judgeId: newSubmission.judgeId,
+        },
+        appState.rounds,
+        dancer.categoryId
       );
       newSubmission.id =
         idx >= 0
@@ -1235,6 +1588,7 @@ export function createApp(options: CreateAppOptions = {}) {
               scope: 'score_revision',
               dancerId: newSubmission.dancerId,
               judgeId: newSubmission.judgeId,
+              roundId: newSubmission.roundId,
               expectedRevision,
               currentRevision,
               currentScore,
@@ -1274,6 +1628,7 @@ export function createApp(options: CreateAppOptions = {}) {
               scope: 'score_missing',
               dancerId: newSubmission.dancerId,
               judgeId: newSubmission.judgeId,
+              roundId: newSubmission.roundId,
               expectedRevision,
               currentRevision: 0,
               currentScore: null,
@@ -1420,19 +1775,29 @@ export function createApp(options: CreateAppOptions = {}) {
       const category = appState.categories.find((c) => c.id === dancer.categoryId);
       const modality = category?.modalities.find((m) => m.id === dancer.modalityId);
 
-      if (!modality || !Array.isArray(modality.assignedJudgeIds) || modality.assignedJudgeIds.length === 0) {
-        res.status(400).json({
-          error: 'No se pueden registrar calificaciones: la modalidad no tiene un panel de jueces configurado.',
-        });
-        return;
-      }
-
       const judgeId = req.sessionUser!.userId;
       const judgeName = req.sessionUser!.name;
 
-      if (!modality.assignedJudgeIds.includes(judgeId)) {
-        res.status(403).json({
-          error: 'El juez no está asignado al panel de esta modalidad y no puede emitir calificaciones.',
+      const roundResolution = resolveScoringRound(
+        appState,
+        dancer.modalityId,
+        req.body?.roundId,
+        dancer.categoryId
+      );
+      if (roundResolution.error) {
+        res.status(roundResolution.statusCode || 400).json({ error: roundResolution.error });
+        return;
+      }
+      const targetRoundIdOrModality = roundResolution.round?.id || dancer.modalityId;
+      const judgeAuth = validateJudgeScoringAuthorization(
+        targetRoundIdOrModality,
+        judgeId,
+        appState,
+        { dancerId: dancer.id, modalityId: dancer.modalityId, categoryId: dancer.categoryId }
+      );
+      if (!judgeAuth.authorized) {
+        res.status(judgeAuth.statusCode || 403).json({
+          error: judgeAuth.error,
         });
         return;
       }
@@ -1442,7 +1807,12 @@ export function createApp(options: CreateAppOptions = {}) {
         zeroCriteria[cId] = 0;
       });
 
-      const idx = appState.scores.findIndex((s) => s.dancerId === dancerId && s.judgeId === judgeId);
+      const idx = findScoreIndex(
+        appState.scores,
+        { roundId: judgeAuth.roundId, dancerId, judgeId },
+        appState.rounds,
+        dancer.categoryId
+      );
       const previous = idx >= 0 ? { ...appState.scores[idx] } : null;
 
       /*
@@ -1516,6 +1886,7 @@ export function createApp(options: CreateAppOptions = {}) {
               scope: 'score_revision',
               dancerId,
               judgeId,
+              roundId: judgeAuth.roundId,
               expectedRevision,
               currentRevision,
               currentScore: previous,
@@ -1532,8 +1903,14 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       const newSubmission: ScoreSubmission = {
-        id: `score-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        ...(previous?.roundId || judgeAuth.roundId
+          ? { roundId: judgeAuth.roundId || previous?.roundId }
+          : {}),
+        id: previous?.id || `score-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         dancerId,
+        // La ausencia también pertenece a una ronda concreta; sin este dato contaba
+        // para el quórum de cualquier ronda donde estuviera asignado el juez.
+        ...(judgeAuth.roundId ? { roundId: judgeAuth.roundId } : {}),
         judgeId,
         judgeName,
         criteriaScores: zeroCriteria,
@@ -1688,11 +2065,20 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // No trasladar hacia alguien ya marcado como ausente: el traslado no es el mecanismo
       // para revertir una ausencia, esa decisión es aparte.
+      const existingAtTargetIndex = findScoreIndex(
+        appState.scores,
+        {
+          roundId: source.roundId,
+          dancerId: targetDancerId,
+          judgeId: source.judgeId,
+        },
+        appState.rounds,
+        targetDancer.categoryId
+      );
+      const existingAtTarget =
+        existingAtTargetIndex >= 0 ? appState.scores[existingAtTargetIndex] : undefined;
       const targetAlreadyAbsent =
-        targetDancer.didNotShow === true ||
-        appState.scores.some(
-          (s) => s.dancerId === targetDancerId && s.judgeId === source.judgeId && s.didNotShow
-        );
+        targetDancer.didNotShow === true || existingAtTarget?.didNotShow === true;
       if (targetAlreadyAbsent) {
         res.status(400).json({
           error:
@@ -1702,22 +2088,24 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      const category = appState.categories.find((c) => c.id === targetDancer.categoryId);
-      const modality = category?.modalities.find((m) => m.id === targetDancer.modalityId);
-      if (!modality || !Array.isArray(modality.assignedJudgeIds) || modality.assignedJudgeIds.length === 0) {
-        res.status(400).json({ error: 'La modalidad destino no tiene panel de jueces configurado.' });
+      const panelResolution = resolveRoundPanelAuthority(appState, {
+        roundId: source.roundId,
+        categoryId: targetDancer.categoryId,
+        modalityId: targetDancer.modalityId,
+      });
+      if (!panelResolution.authority) {
+        res.status(panelResolution.statusCode || 400).json({ error: panelResolution.error });
         return;
       }
-      if (!modality.assignedJudgeIds.includes(source.judgeId)) {
-        res.status(400).json({ error: 'El juez autor de la nota no está asignado al panel de esta modalidad.' });
+      if (!panelResolution.authority.panel.includes(source.judgeId)) {
+        res.status(403).json({
+          error: 'El juez autor de la nota no pertenecía al panel histórico de esta ronda.',
+        });
         return;
       }
 
       // Si el juez ya tiene nota en el destino, el traslado se rechaza en vez de
       // sobrescribir en silencio. Que la mesa decida si reemplaza es una decisión aparte.
-      const existingAtTarget = appState.scores.find(
-        (s) => s.dancerId === targetDancerId && s.judgeId === source.judgeId
-      );
       if (existingAtTarget) {
         res.status(409).json({
           error:
@@ -1752,6 +2140,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const transferred: ScoreSubmission = {
         id: `score-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         dancerId: targetDancerId,
+        ...(source.roundId ? { roundId: source.roundId } : {}),
         judgeId: source.judgeId,
         judgeName: source.judgeName,
         criteriaScores: source.criteriaScores,
@@ -2084,6 +2473,7 @@ export function createApp(options: CreateAppOptions = {}) {
       interface RoundGroup {
         categoryId: string;
         modalityId: string;
+        roundId?: string;
         expectedDancerId: string;
         expectedDancerName: string;
         aligned: Array<Record<string, unknown>>;
@@ -2101,11 +2491,12 @@ export function createApp(options: CreateAppOptions = {}) {
 
         // Sin latido no se puede afirmar que el juez este trabajando ahora mismo.
         if (ageSeconds === null || ageSeconds > JUDGE_ACTIVE_WINDOW_SECONDS) {
-          const keyOff = `${e.categoryId || ''}_${e.modalityId || ''}`;
+          const keyOff = `${e.roundId || 'legacy'}_${e.categoryId || ''}_${e.modalityId || ''}`;
           if (!rounds.has(keyOff)) {
             rounds.set(keyOff, {
               categoryId: e.categoryId || '',
               modalityId: e.modalityId || '',
+              ...(e.roundId ? { roundId: e.roundId } : {}),
               expectedDancerId: '',
               expectedDancerName: '',
               aligned: [],
@@ -2125,11 +2516,12 @@ export function createApp(options: CreateAppOptions = {}) {
           continue;
         }
 
-        const key = `${e.categoryId || ''}_${e.modalityId || ''}`;
+        const key = `${e.roundId || 'legacy'}_${e.categoryId || ''}_${e.modalityId || ''}`;
         if (!rounds.has(key)) {
           rounds.set(key, {
             categoryId: e.categoryId || '',
             modalityId: e.modalityId || '',
+            ...(e.roundId ? { roundId: e.roundId } : {}),
             expectedDancerId: e.dancerId || '',
             expectedDancerName: e.dancerName || '',
             aligned: [],
@@ -2199,7 +2591,7 @@ export function createApp(options: CreateAppOptions = {}) {
     requireAuth as any,
     requireRole('judge') as any,
     (req: AuthenticatedRequest, res: Response) => {
-      const { dancerId, categoryId, modalityId } = req.body || {};
+      const { dancerId, categoryId, modalityId, roundId } = req.body || {};
       if (!dancerId || !categoryId || !modalityId) {
         res.status(400).json({ error: 'Parametros incompletos de presencia' });
         return;
@@ -2208,8 +2600,8 @@ export function createApp(options: CreateAppOptions = {}) {
       /*
        * DEFECTO CORREGIDO (2026-10-16): la presencia se guardaba tal cual venía del
        * cliente, sin comprobar que el juez estuviera en el panel ni que el participante
-       * perteneciera a esa modalidad. Como categoryId/modalityId son la CLAVE de agrupacion
-       * de GET /api/monitoring/judges, un juez podia salirse de su ronda (creando una ronda
+       * perteneciera a esa modalidad. Como roundId/categoryId/modalityId son la CLAVE de
+       * agrupacion de GET /api/monitoring/judges, un juez podia salirse de su ronda (creando una ronda
        * fantasma) o reportar el dancerId de la mayoria para desaparecer de `divergent` y
        * ocultar una desalineacion real.
        *
@@ -2232,9 +2624,18 @@ export function createApp(options: CreateAppOptions = {}) {
         res.status(400).json({ error: 'La modalidad no existe.' });
         return;
       }
-      if (!Array.isArray(modality.assignedJudgeIds) || !modality.assignedJudgeIds.includes(judgeId)) {
+      const panelResolution = resolveRoundPanelAuthority(appState, {
+        roundId,
+        categoryId,
+        modalityId,
+      });
+      if (!panelResolution.authority) {
+        res.status(panelResolution.statusCode || 400).json({ error: panelResolution.error });
+        return;
+      }
+      if (!panelResolution.authority.panel.includes(judgeId)) {
         res.status(403).json({
-          error: 'No esta asignado al panel de esta modalidad; no puede registrar presencia en ella.',
+          error: 'No pertenece al panel histórico de esta ronda y no puede registrar presencia en ella.',
         });
         return;
       }
@@ -2250,6 +2651,9 @@ export function createApp(options: CreateAppOptions = {}) {
         dancerName: dancer.name,
         categoryId,
         modalityId,
+        ...(panelResolution.authority.round
+          ? { roundId: panelResolution.authority.round.id }
+          : {}),
         timestamp: new Date().toISOString(),
       };
       res.json({ success: true });
@@ -2262,9 +2666,20 @@ export function createApp(options: CreateAppOptions = {}) {
     requireAuth as any,
     requireRole('judge', 'admin', 'superadmin') as any,
     (req: AuthenticatedRequest, res: Response) => {
-      const { roundKey, approved, notes } = req.body || {};
-      if (typeof roundKey !== 'string' || !roundKey || typeof approved !== 'boolean') {
-        res.status(400).json({ error: 'roundKey y approved requeridos' });
+      const {
+        roundId: requestedRoundId,
+        roundKey,
+        categoryId,
+        modalityId,
+        approved,
+        notes,
+      } = req.body || {};
+      if (typeof approved !== 'boolean') {
+        res.status(400).json({ error: 'approved es obligatorio y debe ser booleano' });
+        return;
+      }
+      if (roundKey !== undefined && (typeof roundKey !== 'string' || !roundKey)) {
+        res.status(400).json({ error: 'roundKey debe ser una clave de ronda válida cuando se envía.' });
         return;
       }
       if (notes !== undefined && (typeof notes !== 'string' || notes.length > 2000)) {
@@ -2283,16 +2698,28 @@ export function createApp(options: CreateAppOptions = {}) {
        * clave canónica y, si quien vota es juez, debe estar en `assignedJudgeIds`.
        * Admin/superadmin conservan la capacidad operativa, pero solo sobre rondas reales.
        */
-      const round = resolveRoundByKey(appState.categories, roundKey);
-      if (!round) {
-        res.status(400).json({ error: 'Ronda o modalidad no encontrada para el voto de podio.' });
+      const panelResolution = resolveRoundPanelAuthority(appState, {
+        roundId: requestedRoundId,
+        roundKey,
+        categoryId,
+        modalityId,
+      });
+      if (!panelResolution.authority) {
+        res.status(panelResolution.statusCode || 400).json({ error: panelResolution.error });
         return;
       }
       if (req.sessionUser!.role === 'judge') {
-        const assignedPanel = round.modality.assignedJudgeIds;
-        if (Array.isArray(assignedPanel) && assignedPanel.length > 0 && !assignedPanel.includes(judgeId)) {
+        // Family C / Q1: el panel vacío se interpreta por su origen, no globalmente.
+        const access = classifyPanelAccess(panelResolution.authority, judgeId);
+        if (access.kind === 'deny_outside') {
           res.status(403).json({
-            error: 'El juez no pertenece al panel asignado a esta ronda y no puede votar en el podio.',
+            error: 'El juez no pertenece al panel histórico de esta ronda y no puede votar en el podio.',
+          });
+          return;
+        }
+        if (access.kind === 'deny_unconfigured') {
+          res.status(400).json({
+            error: 'Panel de jueces no configurado para esta ronda. Se requiere asignación explícita de jurados.',
           });
           return;
         }
@@ -2300,24 +2727,41 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const newVote: PodiumVote = {
         id: `vote-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        roundKey,
+        roundKey: panelResolution.authority.roundKey,
+        ...(panelResolution.authority.round ? { roundId: panelResolution.authority.round.id } : {}),
         judgeId,
         judgeName,
         approved,
         notes,
         timestamp: new Date().toISOString(),
       };
+      const isSyntheticLegacyRound = Boolean(
+        panelResolution.authority.round &&
+          panelResolution.authority.round.id ===
+            `round-${panelResolution.authority.category.id}-${panelResolution.authority.modality.id}` &&
+          panelResolution.authority.round.legacyRoundKey === panelResolution.authority.roundKey &&
+          panelResolution.authority.round.rulesetVersionId === 'ruleset-legacy-v1' &&
+          !panelResolution.authority.round.snapshot &&
+          !appState.roundSnapshots?.[panelResolution.authority.round.id]
+      );
+      const isSameVoteScope = (vote: PodiumVote) =>
+        newVote.roundId
+          ? vote.roundId === newVote.roundId ||
+            (isSyntheticLegacyRound && !vote.roundId && vote.roundKey === newVote.roundKey)
+          : !vote.roundId && vote.roundKey === newVote.roundKey;
 
       // If re-submitting or submitting a new vote, un-dismiss it if previously dismissed
       if (appState.dismissedDebateVoteIds) {
-        const oldVote = appState.podiumVotes.find((v) => v.roundKey === roundKey && v.judgeId === judgeId);
+        const oldVote = appState.podiumVotes.find(
+          (v) => v.judgeId === judgeId && isSameVoteScope(v)
+        );
         if (oldVote) {
           appState.dismissedDebateVoteIds = appState.dismissedDebateVoteIds.filter((id) => id !== oldVote.id);
         }
       }
 
       appState.podiumVotes = appState.podiumVotes.filter(
-        (v) => !(v.roundKey === roundKey && v.judgeId === judgeId)
+        (v) => !(v.judgeId === judgeId && isSameVoteScope(v))
       );
       appState.podiumVotes.push(newVote);
       appState.version = (appState.version || 0) + 1;
@@ -2371,33 +2815,50 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      const { roundKey, resolution } = req.body || {};
-      if (!roundKey || !resolution) {
-        res.status(400).json({ error: 'roundKey y resolution son requeridos' });
+      const {
+        roundKey,
+        roundId: requestedRoundId,
+        categoryId,
+        modalityId,
+        resolution,
+      } = req.body || {};
+      if (!resolution || (roundKey !== undefined && (typeof roundKey !== 'string' || !roundKey))) {
+        res.status(400).json({ error: 'resolution es obligatorio; roundKey, si se envía, debe ser válido.' });
         return;
       }
 
-      // 2. Locate category and modality from the canonical round key.
-      // No se usa split('_'): los ids pueden contener guiones bajos y el corte producía
-      // una ronda distinta o aceptaba un sufijo arbitrario.
-      const round = resolveRoundByKey(appState.categories, roundKey);
-      const category = round?.category;
-      const modality = round?.modality;
-      if (!category || !modality) {
-        res.status(400).json({ error: 'Ronda o modalidad no encontrada' });
+      const panelResolution = resolveRoundPanelAuthority(appState, {
+        roundId: requestedRoundId,
+        roundKey,
+        categoryId,
+        modalityId,
+      });
+      if (!panelResolution.authority) {
+        res.status(panelResolution.statusCode || 400).json({ error: panelResolution.error });
         return;
       }
-      const canonicalRoundKey = `${category.id}_${modality.id}`;
+      const { category, modality, round: selectedRound } = panelResolution.authority;
+      const canonicalRoundKey = panelResolution.authority.roundKey;
+      // Family C / Q6–Q7: identidad de la resolución. Ronda moderna → id canónico de la
+      // ronda; ronda legacy (sin identidad moderna) → clave `${cat}_${mod}` por
+      // compatibilidad con clientes históricos. No se duplican registros modernos.
+      const resolutionKey =
+        selectedRound && !isLegacyDefaultRound(selectedRound, appState.rounds)
+          ? selectedRound.id
+          : canonicalRoundKey;
+      // Family B / Q4: tipo efectivo que distingue ronda moderna de migrada (el
+      // `type: 'final'` sintético de la migración no enmascara la modalidad).
+      const effectiveRoundType = resolveEffectiveRoundType(selectedRound, modality, appState.rounds);
 
       // 3. Reject if roundType is not explicitly configured or not 'final'
-      if (!modality.roundType) {
+      if (!effectiveRoundType) {
         res.status(400).json({
           error:
             'Tipo de ronda no configurado. Se requiere configuración explícita de ronda final para resolver empates.',
         });
         return;
       }
-      if (modality.roundType !== 'final') {
+      if (effectiveRoundType !== 'final') {
         res.status(400).json({
           error: 'La resolución oficial de empates en podio solo aplica a la ronda final.',
         });
@@ -2405,7 +2866,8 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       // 4. Reject if assignedJudgeIds is not explicitly configured
-      if (!Array.isArray(modality.assignedJudgeIds) || modality.assignedJudgeIds.length === 0) {
+      const effectivePanel = panelResolution.authority.panel;
+      if (!Array.isArray(effectivePanel) || effectivePanel.length === 0) {
         res.status(400).json({
           error:
             'Panel de jueces no configurado para esta ronda. Se requiere asignación explícita de jurados.',
@@ -2414,7 +2876,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       // 5. Verify that the submitting judge belongs to the assigned panel
-      if (!modality.assignedJudgeIds.includes(currentUser.userId)) {
+      if (!effectivePanel.includes(currentUser.userId)) {
         res.status(403).json({
           error: 'El juez autenticado no pertenece al panel asignado para esta ronda.',
         });
@@ -2445,7 +2907,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // 7. Validate that all participating judges belong to the assigned panel
       const nonPanelJudges = resolution.participatingJudgeIds.filter(
-        (jId: string) => !modality.assignedJudgeIds!.includes(jId)
+        (jId: string) => !effectivePanel.includes(jId)
       );
       if (nonPanelJudges.length > 0) {
         res.status(400).json({
@@ -2461,6 +2923,14 @@ export function createApp(options: CreateAppOptions = {}) {
         dancers: appState.dancers,
         scores: appState.scores,
         competition: appState.competition,
+        judgePanel: effectivePanel,
+        roundId: selectedRound?.id,
+        // Family B / Q4: en rondas modernas manda el tipo persistido de la ronda; en
+        // rondas legacy migradas prevalece la configuración de la modalidad.
+        roundType: resolveEffectiveRoundType(selectedRound, modality, appState.rounds),
+        options: {
+          includeLegacyUnscopedScores: isLegacyDefaultRound(selectedRound, appState.rounds),
+        },
       });
       const tieResult = roundSummary.tieDetectionResult;
 
@@ -2531,7 +3001,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // F-04: una resolución oficial no se reemplaza en silencio. Si ya existe, el
       // llamador debe declarar explícitamente qué versión está reemplazando.
-      const existingResolution = appState.tieResolutions[canonicalRoundKey];
+      const existingResolution = appState.tieResolutions[resolutionKey];
       if (existingResolution) {
         const expectedResolvedAt = (resolution as any).expectedResolvedAt;
         if (
@@ -2543,7 +3013,7 @@ export function createApp(options: CreateAppOptions = {}) {
               'Ya existe una resolución oficial para este empate. Envíe expectedResolvedAt con el valor vigente para reemplazarla de forma explícita.',
             conflict: {
               scope: 'tie_resolution',
-              roundKey: canonicalRoundKey,
+              roundKey: resolutionKey,
               currentResolution: existingResolution,
             },
           });
@@ -2552,6 +3022,7 @@ export function createApp(options: CreateAppOptions = {}) {
       }
 
       const recordedResolution = {
+        ...(selectedRound ? { roundId: selectedRound.id } : {}),
         method: resolution.method,
         participatingJudgeIds: resolution.participatingJudgeIds,
         resolvedRanking: resolution.resolvedRanking,
@@ -2561,15 +3032,16 @@ export function createApp(options: CreateAppOptions = {}) {
         ...(existingResolution ? { supersedesResolvedAt: existingResolution.resolvedAt } : {}),
       };
 
-      appState.tieResolutions[canonicalRoundKey] = recordedResolution;
+      appState.tieResolutions[resolutionKey] = recordedResolution;
 
       appendAuditEntry(appState, {
+        ...(selectedRound ? { roundId: selectedRound.id } : {}),
         userId: currentUser.userId,
         userName: currentUser.name,
         userRole: currentUser.role,
         action: 'tie_resolved',
         details:
-          `Resolución oficial de empate en ${canonicalRoundKey} por ${currentUser.name}. ` +
+          `Resolución oficial de empate en ${resolutionKey} por ${currentUser.name}. ` +
           `Método: ${resolution.method}.`,
         previousValue: existingResolution ? { ...existingResolution } : null,
         newValue: { ...recordedResolution },
@@ -2587,9 +3059,20 @@ export function createApp(options: CreateAppOptions = {}) {
     '/api/debate/messages',
     requireAuth as any,
     (req: AuthenticatedRequest, res: Response) => {
-      const { roundKey, message, isConvocation } = req.body || {};
-      if (typeof roundKey !== 'string' || !roundKey || typeof message !== 'string' || !message.trim()) {
-        res.status(400).json({ error: 'roundKey y message son requeridos' });
+      const {
+        roundId: requestedRoundId,
+        roundKey,
+        categoryId,
+        modalityId,
+        message,
+        isConvocation,
+      } = req.body || {};
+      if (typeof message !== 'string' || !message.trim()) {
+        res.status(400).json({ error: 'message es obligatorio.' });
+        return;
+      }
+      if (roundKey !== undefined && (typeof roundKey !== 'string' || !roundKey)) {
+        res.status(400).json({ error: 'roundKey debe ser una clave de ronda válida cuando se envía.' });
         return;
       }
 
@@ -2607,16 +3090,28 @@ export function createApp(options: CreateAppOptions = {}) {
        * tamaño: un mensaje de hasta 10 MB se persistía y se servía a todos. Ahora la
        * ronda debe existir, un juez debe pertenecer a su panel y el tamaño está acotado.
        */
-      const round = resolveRoundByKey(appState.categories, roundKey);
-      if (!round) {
-        res.status(400).json({ error: 'Ronda o modalidad no encontrada para el debate.' });
+      const panelResolution = resolveRoundPanelAuthority(appState, {
+        roundId: requestedRoundId,
+        roundKey,
+        categoryId,
+        modalityId,
+      });
+      if (!panelResolution.authority) {
+        res.status(panelResolution.statusCode || 400).json({ error: panelResolution.error });
         return;
       }
       if (req.sessionUser!.role === 'judge') {
-        const assignedPanel = round.modality.assignedJudgeIds;
-        if (Array.isArray(assignedPanel) && assignedPanel.length > 0 && !assignedPanel.includes(req.sessionUser!.userId)) {
+        // Family C / Q1: el panel vacío se interpreta por su origen, no globalmente.
+        const access = classifyPanelAccess(panelResolution.authority, req.sessionUser!.userId);
+        if (access.kind === 'deny_outside') {
           res.status(403).json({
-            error: 'El juez no pertenece al panel asignado a esta ronda y no puede intervenir en el debate.',
+            error: 'El juez no pertenece al panel histórico de esta ronda y no puede intervenir en el debate.',
+          });
+          return;
+        }
+        if (access.kind === 'deny_unconfigured') {
+          res.status(400).json({
+            error: 'Panel de jueces no configurado para esta ronda. Se requiere asignación explícita de jurados.',
           });
           return;
         }
@@ -2630,7 +3125,8 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const newMsg: DebateMessage = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        roundKey,
+        roundKey: panelResolution.authority.roundKey,
+        ...(panelResolution.authority.round ? { roundId: panelResolution.authority.round.id } : {}),
         userId: req.sessionUser!.userId,
         userName: req.sessionUser!.name,
         userRole: req.sessionUser!.role,
@@ -2698,6 +3194,7 @@ export function createApp(options: CreateAppOptions = {}) {
         judgeId: existing.judgeId,
         judgeName: existing.judgeName,
         dancerId: existing.dancerId,
+        roundId: existing.roundId,
       };
 
       if (merged.didNotShow) {
@@ -2745,9 +3242,13 @@ export function createApp(options: CreateAppOptions = {}) {
           return;
         }
 
-        if (rawPenalty > 0 && rawPenalty < 0.30) {
+        const effectiveConfig = resolveCompetitionConfiguration(appState, { roundId: dancer?.modalityId });
+        const policyMinPenalty = effectiveConfig?.penaltyPolicy?.minPenalty;
+        const effectiveMinPenalty = policyMinPenalty !== undefined ? policyMinPenalty : 0.30;
+
+        if (rawPenalty > 0 && effectiveMinPenalty > 0 && rawPenalty < effectiveMinPenalty) {
           res.status(400).json({
-            error: 'La penalización mínima es 0.30 (o 0.00 sin penalización).',
+            error: `La penalización mínima es ${effectiveMinPenalty.toFixed(2)} (o 0.00 sin penalización).`,
           });
           return;
         }
@@ -2827,6 +3328,7 @@ export function createApp(options: CreateAppOptions = {}) {
       const {
         dancerId,
         judgeId,
+        roundId: requestedRoundId,
         criteriaScores = {},
         penalty = 0,
         penaltyReason,
@@ -2861,17 +3363,29 @@ export function createApp(options: CreateAppOptions = {}) {
 
       const category = appState.categories.find((c) => c.id === dancer.categoryId);
       const modality = category?.modalities.find((m) => m.id === dancer.modalityId);
-
-      if (!modality || !Array.isArray(modality.assignedJudgeIds) || modality.assignedJudgeIds.length === 0) {
-        res.status(400).json({
-          error: 'No se pueden registrar calificaciones: la modalidad no tiene un panel de jueces configurado.',
-        });
+      const roundResolution = resolveScoringRound(
+        appState,
+        dancer.modalityId,
+        requestedRoundId,
+        dancer.categoryId
+      );
+      if (roundResolution.error) {
+        res.status(roundResolution.statusCode || 400).json({ error: roundResolution.error });
         return;
       }
 
-      if (!modality.assignedJudgeIds.includes(judgeId)) {
-        res.status(400).json({
-          error: 'El juez indicado no está asignado al panel de esta modalidad.',
+      const panelResolution = resolveRoundPanelAuthority(appState, {
+        roundId: roundResolution.round?.id,
+        categoryId: dancer.categoryId,
+        modalityId: dancer.modalityId,
+      });
+      if (!panelResolution.authority) {
+        res.status(panelResolution.statusCode || 400).json({ error: panelResolution.error });
+        return;
+      }
+      if (!panelResolution.authority.panel.includes(judgeId)) {
+        res.status(403).json({
+          error: 'El juez indicado no pertenece al panel histórico de esta ronda.',
         });
         return;
       }
@@ -2932,9 +3446,13 @@ export function createApp(options: CreateAppOptions = {}) {
           return;
         }
 
-        if (rawPenalty > 0 && rawPenalty < 0.30) {
+        const effectiveConfig = resolveCompetitionConfiguration(appState, { roundId: dancer?.modalityId });
+        const policyMinPenalty = effectiveConfig?.penaltyPolicy?.minPenalty;
+        const effectiveMinPenalty = policyMinPenalty !== undefined ? policyMinPenalty : 0.30;
+
+        if (rawPenalty > 0 && effectiveMinPenalty > 0 && rawPenalty < effectiveMinPenalty) {
           res.status(400).json({
-            error: 'La penalización mínima es 0.30 (o 0.00 sin penalización).',
+            error: `La penalización mínima es ${effectiveMinPenalty.toFixed(2)} (o 0.00 sin penalización).`,
           });
           return;
         }
@@ -2961,8 +3479,15 @@ export function createApp(options: CreateAppOptions = {}) {
         finalScore = net;
       }
 
-      const existingIdx = appState.scores.findIndex(
-        (s) => s.dancerId === dancerId && s.judgeId === judgeId
+      const existingIdx = findScoreIndex(
+        appState.scores,
+        {
+          roundId: roundResolution.round?.id,
+          dancerId,
+          judgeId,
+        },
+        appState.rounds,
+        dancer.categoryId
       );
       const existing = existingIdx >= 0 ? appState.scores[existingIdx] : null;
 
@@ -2974,6 +3499,7 @@ export function createApp(options: CreateAppOptions = {}) {
         ...(existing || {}),
         id: existing?.id || `score-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
         dancerId,
+        ...(roundResolution.round?.id ? { roundId: roundResolution.round.id } : {}),
         judgeId,
         judgeName,
         criteriaScores: administrativeCriteriaScores,
@@ -4453,6 +4979,1864 @@ export function createApp(options: CreateAppOptions = {}) {
         totalEntries: all.length,
         entries: filtered.slice(-limit).reverse(),
       });
+    }
+  );
+
+  // ============================================================================
+  // STEP 3B: MOTOR DE CONFIGURACIÓN DE COMPETENCIAS, EDICIONES Y REGLAMENTOS
+  // ============================================================================
+
+  function getDomainErrorStatus(err: unknown): number {
+    if (err instanceof JudgePanelImmutabilityError || err instanceof QuorumNotSatisfiedError) {
+      return 409;
+    }
+    if (err instanceof JudgePanelDomainError && err.statusCode) {
+      return err.statusCode;
+    }
+    const msg = err instanceof Error ? err.message : String(err);
+    if (
+      msg.includes('inmutable') ||
+      msg.includes('bloqueada') ||
+      msg.includes('bloqueado') ||
+      msg.includes('protegid') ||
+      msg.includes('referenciada') ||
+      msg.includes('rechazada') ||
+      msg.includes('no puede eliminarse') ||
+      msg.includes('Conflicto') ||
+      msg.includes('ya está registrado') ||
+      msg.includes('no pertenece a la competencia') ||
+      msg.includes('quórum no satisfecho')
+    ) {
+      return 409;
+    }
+    if (
+      msg.includes('no existe') ||
+      msg.includes('no encontrada') ||
+      msg.includes('no encontrado')
+    ) {
+      return 404;
+    }
+    return 400;
+  }
+
+  // --- COMPETITIONS ---
+
+  app.get(
+    '/api/competitions',
+    requireAuth as any,
+    (_req: AuthenticatedRequest, res: Response) => {
+      res.json({ competitions: appState.competitions || [] });
+    }
+  );
+
+  app.post(
+    '/api/competitions',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const comp = createCompetition(appState, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'competition_created',
+          competitionId: comp.id,
+          details: `Competencia "${comp.name}" creada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ competition: comp, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.get(
+    '/api/competitions/:id',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const comp = (appState.competitions || []).find((c) => c.id === req.params.id);
+      if (!comp) {
+        res.status(404).json({ error: `La competencia "${req.params.id}" no existe.` });
+        return;
+      }
+      res.json({ competition: comp });
+    }
+  );
+
+  app.put(
+    '/api/competitions/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated } = updateCompetition(appState, req.params.id, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'competition_updated',
+          competitionId: updated.id,
+          details: `Competencia "${updated.name}" actualizada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ competition: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/competitions/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const deleted = safeDeleteCompetition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'competition_deleted',
+          competitionId: deleted.id,
+          details: `Competencia "${deleted.name}" eliminada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, deleted, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/competitions/:id/deactivate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated } = deactivateCompetition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'competition_deactivated',
+          competitionId: updated.id,
+          details: `Competencia "${updated.name}" desactivada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ competition: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // --- COMPETITION EDITIONS ---
+
+  app.get(
+    '/api/competitions/:competitionId/editions',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const editions = (appState.editions || []).filter((e) => e.competitionId === req.params.competitionId);
+      res.json({ editions });
+    }
+  );
+
+  app.post(
+    '/api/competitions/:competitionId/editions',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const comp = (appState.competitions || []).find((c) => c.id === req.params.competitionId);
+        if (!comp) {
+          res.status(404).json({ error: `La competencia "${req.params.competitionId}" no existe.` });
+          return;
+        }
+        const edition = createEdition(appState, req.params.competitionId, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'edition_created',
+          competitionId: edition.competitionId,
+          editionId: edition.id,
+          details: `Edición "${edition.name}" creada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ edition, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.get(
+    '/api/editions/:id',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const edition = (appState.editions || []).find((e) => e.id === req.params.id);
+      if (!edition) {
+        res.status(404).json({ error: `La edición "${req.params.id}" no existe.` });
+        return;
+      }
+      res.json({ edition });
+    }
+  );
+
+  app.put(
+    '/api/editions/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated } = updateEdition(appState, req.params.id, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'edition_updated',
+          competitionId: updated.competitionId,
+          editionId: updated.id,
+          details: `Edición "${updated.name}" actualizada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ edition: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/editions/:id/activate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated, competition } = activateEdition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'edition_activated',
+          competitionId: updated.competitionId,
+          editionId: updated.id,
+          details: `Edición "${updated.name}" activada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ edition: updated, competition, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/editions/:id/deactivate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const updated = deactivateEdition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'edition_deactivated',
+          competitionId: updated.competitionId,
+          editionId: updated.id,
+          details: `Edición "${updated.name}" desactivada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ edition: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/editions/:id/archive',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const updated = archiveEdition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'edition_archived',
+          competitionId: updated.competitionId,
+          editionId: updated.id,
+          details: `Edición "${updated.name}" archivada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ edition: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/editions/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const deleted = safeDeleteEdition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'edition_deleted',
+          competitionId: deleted.competitionId,
+          editionId: deleted.id,
+          details: `Edición "${deleted.name}" eliminada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, deleted, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // --- RULESETS ---
+
+  app.get(
+    '/api/competitions/:competitionId/rulesets',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const rulesets = (appState.rulesets || []).filter((r) => r.competitionId === req.params.competitionId);
+      res.json({ rulesets });
+    }
+  );
+
+  app.post(
+    '/api/competitions/:competitionId/rulesets',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const comp = (appState.competitions || []).find((c) => c.id === req.params.competitionId);
+        if (!comp) {
+          res.status(404).json({ error: `La competencia "${req.params.competitionId}" no existe.` });
+          return;
+        }
+        const ruleset = createRuleset(appState, req.params.competitionId, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_created',
+          competitionId: ruleset.competitionId,
+          details: `Reglamento "${ruleset.name}" creado.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ ruleset, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.get(
+    '/api/rulesets/:id',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const ruleset = (appState.rulesets || []).find((r) => r.id === req.params.id);
+      if (!ruleset) {
+        res.status(404).json({ error: `El reglamento "${req.params.id}" no existe.` });
+        return;
+      }
+      res.json({ ruleset });
+    }
+  );
+
+  app.put(
+    '/api/rulesets/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated } = updateRuleset(appState, req.params.id, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_updated',
+          competitionId: updated.competitionId,
+          details: `Reglamento "${updated.name}" actualizado.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ ruleset: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/rulesets/:id/archive',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const updated = archiveRuleset(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_archived',
+          competitionId: updated.competitionId,
+          details: `Reglamento "${updated.name}" archivado.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ ruleset: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/rulesets/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const deleted = safeDeleteRuleset(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_deleted',
+          competitionId: deleted.competitionId,
+          details: `Reglamento "${deleted.name}" eliminado.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, deleted, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // --- RULESET VERSIONS ---
+
+  app.get(
+    '/api/rulesets/:rulesetId/versions',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const versions = (appState.rulesetVersions || []).filter((v) => v.rulesetId === req.params.rulesetId);
+      res.json({ rulesetVersions: versions });
+    }
+  );
+
+  app.post(
+    '/api/rulesets/:rulesetId/versions',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const rs = (appState.rulesets || []).find((r) => r.id === req.params.rulesetId);
+        if (!rs) {
+          res.status(404).json({ error: `El reglamento "${req.params.rulesetId}" no existe.` });
+          return;
+        }
+        const rulesetVersion = createRulesetVersion(appState, req.params.rulesetId, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_version_created',
+          competitionId: rs.competitionId,
+          details: `Versión "${rulesetVersion.name}" (v${rulesetVersion.versionNumber}) creada para reglamento "${rs.name}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ rulesetVersion, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.get(
+    '/api/ruleset-versions/:id',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const rulesetVersion = (appState.rulesetVersions || []).find((v) => v.id === req.params.id);
+      if (!rulesetVersion) {
+        res.status(404).json({ error: `La versión de reglamento "${req.params.id}" no existe.` });
+        return;
+      }
+      res.json({ rulesetVersion });
+    }
+  );
+
+  app.put(
+    '/api/ruleset-versions/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated } = updateRulesetVersion(appState, req.params.id, req.body, actor);
+        const rs = (appState.rulesets || []).find((r) => r.id === updated.rulesetId);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_version_updated',
+          competitionId: rs?.competitionId,
+          details: `Versión "${updated.name}" actualizada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ rulesetVersion: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/ruleset-versions/:id/activate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { version: activatedVersion, ruleset, edition } = activateRulesetVersion(
+          appState,
+          req.params.id,
+          actor,
+          req.body?.editionId
+        );
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_version_activated',
+          competitionId: ruleset.competitionId,
+          details: `Versión "${activatedVersion.name}" activada en reglamento "${ruleset.name}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ rulesetVersion: activatedVersion, ruleset, edition, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/ruleset-versions/:id/lock',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const updated = lockRulesetVersion(appState, req.params.id, actor);
+        const rs = (appState.rulesets || []).find((r) => r.id === updated.rulesetId);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_version_locked',
+          competitionId: rs?.competitionId,
+          details: `Versión "${updated.name}" bloqueada e inmutable.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ rulesetVersion: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/ruleset-versions/:id/clone',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const cloned = cloneRulesetVersion(appState, req.params.id, actor, req.body?.name);
+        const rs = (appState.rulesets || []).find((r) => r.id === cloned.rulesetId);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_version_cloned',
+          competitionId: rs?.competitionId,
+          details: `Versión "${cloned.name}" clonada como borrador v${cloned.versionNumber}.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ rulesetVersion: cloned, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.post(
+    '/api/ruleset-versions/:id/archive',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const archived = archiveRulesetVersion(appState, req.params.id, actor);
+        const rs = (appState.rulesets || []).find((r) => r.id === archived.rulesetId);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_version_archived',
+          competitionId: rs?.competitionId,
+          details: `Versión "${archived.name}" archivada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ rulesetVersion: archived, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  app.delete(
+    '/api/ruleset-versions/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const deleted = safeDeleteRulesetVersion(appState, req.params.id, actor);
+        const rs = (appState.rulesets || []).find((r) => r.id === deleted.rulesetId);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'ruleset_version_deleted',
+          competitionId: rs?.competitionId,
+          details: `Versión "${deleted.name}" eliminada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, deleted, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // --- CONFIGURATION RESOLUTION ---
+
+  app.get(
+    '/api/competitions/:competitionId/resolve-config',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const comp = (appState.competitions || []).find((c) => c.id === req.params.competitionId);
+      if (!comp) {
+        res.status(404).json({ error: `La competencia "${req.params.competitionId}" no existe.` });
+        return;
+      }
+      try {
+        const resolution = resolveCompetitionConfiguration(appState, {
+          competitionId: req.params.competitionId,
+          editionId: typeof req.query.editionId === 'string' ? req.query.editionId : undefined,
+          rulesetId: typeof req.query.rulesetId === 'string' ? req.query.rulesetId : undefined,
+          rulesetVersionId: typeof req.query.rulesetVersionId === 'string' ? req.query.rulesetVersionId : undefined,
+          roundId: typeof req.query.roundId === 'string' ? req.query.roundId : undefined,
+        });
+        res.json({ resolved: resolution });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // ============================================================================
+  // STEP 3C: MOTOR DE CONFIGURACIÓN DE RÚBRICAS Y CRITERIOS
+  // ============================================================================
+
+  // --- RUBRICS ---
+
+  // List rubrics (with optional filters: rulesetVersionId, editionId)
+  app.get(
+    '/api/rubrics',
+    requireAuth as any,
+    requireRole('superadmin', 'admin', 'judge') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      let rubrics = [...(appState.rubrics || [])];
+      if (typeof req.query.rulesetVersionId === 'string') {
+        rubrics = rubrics.filter((r) => r.rulesetVersionId === req.query.rulesetVersionId);
+      }
+      if (typeof req.query.editionId === 'string') {
+        rubrics = rubrics.filter((r) => r.editionId === req.query.editionId);
+      }
+      res.json({ rubrics });
+    }
+  );
+
+  // Get effective rubric resolution
+  app.get(
+    '/api/rubrics/effective',
+    requireAuth as any,
+    requireRole('superadmin', 'admin', 'judge') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const rubric = resolveEffectiveRubric(appState, {
+          roundId: typeof req.query.roundId === 'string' ? req.query.roundId : undefined,
+          modalityId: typeof req.query.modalityId === 'string' ? req.query.modalityId : undefined,
+          categoryId: typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined,
+          rulesetVersionId: typeof req.query.rulesetVersionId === 'string' ? req.query.rulesetVersionId : undefined,
+          editionId: typeof req.query.editionId === 'string' ? req.query.editionId : undefined,
+        });
+        res.json({ rubric });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Get single rubric by ID
+  app.get(
+    '/api/rubrics/:id',
+    requireAuth as any,
+    requireRole('superadmin', 'admin', 'judge') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const rubric = (appState.rubrics || []).find((r) => r.id === req.params.id);
+      if (!rubric) {
+        res.status(404).json({ error: `La rúbrica "${req.params.id}" no existe.` });
+        return;
+      }
+      res.json({ rubric });
+    }
+  );
+
+  // Create rubric
+  app.post(
+    '/api/rubrics',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const rubric = createRubric(appState, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_created',
+          details: `Rúbrica "${rubric.name}" creada para la versión de reglamento "${rubric.rulesetVersionId}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ success: true, rubric, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Update rubric (returns 409 if locked)
+  app.put(
+    '/api/rubrics/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated } = updateRubric(appState, req.params.id, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_updated',
+          details: `Rúbrica "${updated.name}" actualizada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, rubric: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Lock rubric explicitly
+  app.post(
+    '/api/rubrics/:id/lock',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const rubric = lockRubric(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_locked',
+          details: `Rúbrica "${rubric.name}" bloqueada (congelada para uso histórico).`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, rubric, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Clone rubric
+  app.post(
+    '/api/rubrics/:id/clone',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const targetRulesetVersionId = req.body?.targetRulesetVersionId;
+        if (!targetRulesetVersionId || typeof targetRulesetVersionId !== 'string') {
+          res.status(400).json({ error: 'targetRulesetVersionId es obligatorio para clonar una rúbrica.' });
+          return;
+        }
+        const cloned = cloneRubric(appState, req.params.id, targetRulesetVersionId, actor, req.body?.name);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_cloned',
+          details: `Rúbrica "${cloned.name}" clonada desde "${req.params.id}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ success: true, rubric: cloned, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Delete rubric (safe deletion, returns 409 if locked or in use)
+  app.delete(
+    '/api/rubrics/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const deleted = safeDeleteRubric(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_deleted',
+          details: `Rúbrica "${deleted.name}" eliminada.`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, deleted, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // --- RUBRIC CRITERIA ---
+
+  // Add criterion to rubric
+  app.post(
+    '/api/rubrics/:rubricId/criteria',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const criterion = createRubricCriterion(appState, req.params.rubricId, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_criterion_created',
+          details: `Criterio "${criterion.name}" agregado a la rúbrica "${req.params.rubricId}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.status(201).json({ success: true, criterion, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Reorder criteria in rubric (MUST precede /:criterionId)
+  const handleReorderCriteria = (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const actor: ActorContext = {
+        userId: req.sessionUser!.userId,
+        userName: req.sessionUser!.name,
+        userRole: req.sessionUser!.role,
+      };
+      const orderedCriterionIds = req.body?.orderedCriterionIds;
+      if (!Array.isArray(orderedCriterionIds)) {
+        res.status(400).json({ error: 'orderedCriterionIds debe ser un arreglo de IDs de criterios.' });
+        return;
+      }
+      const criteria = reorderRubricCriteria(appState, req.params.rubricId, orderedCriterionIds, actor);
+      appendAuditEntry(appState, {
+        userId: actor.userId,
+        userName: actor.userName,
+        userRole: actor.userRole,
+        action: 'rubric_criteria_reordered',
+        details: `Criterios de la rúbrica "${req.params.rubricId}" reordenados: [${orderedCriterionIds.join(', ')}].`,
+      });
+      appState.version = (appState.version || 0) + 1;
+      persistState();
+      res.json({ success: true, criteria, version: appState.version });
+    } catch (err: any) {
+      res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+    }
+  };
+
+  app.put('/api/rubrics/:rubricId/criteria/reorder', requireAuth as any, requireRole('admin', 'superadmin') as any, handleReorderCriteria);
+  app.put('/api/rubrics/:rubricId/criteria-order', requireAuth as any, requireRole('admin', 'superadmin') as any, handleReorderCriteria);
+
+  // Update criterion in rubric
+  app.put(
+    '/api/rubrics/:rubricId/criteria/:criterionId',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { updated } = updateRubricCriterion(
+          appState,
+          req.params.rubricId,
+          req.params.criterionId,
+          req.body,
+          actor
+        );
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_criterion_updated',
+          details: `Criterio "${updated.name}" actualizado en la rúbrica "${req.params.rubricId}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, criterion: updated, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Activate criterion in rubric
+  app.post(
+    '/api/rubrics/:rubricId/criteria/:criterionId/activate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const criterion = activateRubricCriterion(appState, req.params.rubricId, req.params.criterionId, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_criterion_activated',
+          details: `Criterio "${criterion.name}" activado en la rúbrica "${req.params.rubricId}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, criterion, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Deactivate criterion in rubric
+  app.post(
+    '/api/rubrics/:rubricId/criteria/:criterionId/deactivate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const criterion = deactivateRubricCriterion(appState, req.params.rubricId, req.params.criterionId, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_criterion_deactivated',
+          details: `Criterio "${criterion.name}" desactivado en la rúbrica "${req.params.rubricId}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, criterion, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Delete criterion from rubric (safe deletion, returns 409 if in use)
+  app.delete(
+    '/api/rubrics/:rubricId/criteria/:criterionId',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const deleted = safeDeleteRubricCriterion(appState, req.params.rubricId, req.params.criterionId, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'rubric_criterion_deleted',
+          details: `Criterio "${deleted.name}" eliminado de la rúbrica "${req.params.rubricId}".`,
+        });
+        appState.version = (appState.version || 0) + 1;
+        persistState();
+        res.json({ success: true, deleted, version: appState.version });
+      } catch (err: any) {
+        res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+
+  // ============================================================================
+  // STEP 3D: MOTOR CANÓNICO DE CONFIGURACIÓN DE PENALIZACIONES
+  // ============================================================================
+
+  // List penalty definitions (optional filters: rulesetVersionId, competitionId, active)
+  app.get(
+    '/api/penalties',
+    requireAuth as any,
+    requireRole('superadmin', 'admin', 'judge') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      let penalties = [...(appState.penaltyDefinitions || [])];
+      if (typeof req.query.rulesetVersionId === 'string') {
+        penalties = penalties.filter((p) => p.rulesetVersionId === req.query.rulesetVersionId);
+      }
+      if (typeof req.query.competitionId === 'string') {
+        penalties = penalties.filter((p) => p.competitionId === req.query.competitionId);
+      }
+      if (req.query.active !== undefined) {
+        const isActive = req.query.active === 'true';
+        penalties = penalties.filter((p) => p.active === isActive);
+      }
+      res.json({ penalties });
+    }
+  );
+
+  // Get effective penalty catalog and policy (PREVIENE COLISIÓN CON :id)
+  app.get(
+    '/api/penalties/effective',
+    requireAuth as any,
+    requireRole('superadmin', 'admin', 'judge') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const effective = resolveEffectivePenaltyCatalog(appState, {
+          roundId: typeof req.query.roundId === 'string' ? req.query.roundId : undefined,
+          modalityId: typeof req.query.modalityId === 'string' ? req.query.modalityId : undefined,
+          categoryId: typeof req.query.categoryId === 'string' ? req.query.categoryId : undefined,
+          rulesetVersionId: typeof req.query.rulesetVersionId === 'string' ? req.query.rulesetVersionId : undefined,
+        });
+        res.json(effective);
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Reorder penalties in a ruleset version (PREVIENE COLISIÓN CON :id)
+  app.put(
+    '/api/penalties/reorder',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const reordered = reorderPenaltyDefinitions(appState, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'penalty_definitions_reordered',
+          details: `Catálogo de penalizaciones reordenado para la versión "${req.body?.rulesetVersionId}".`,
+        });
+        persistState();
+        res.json({ success: true, penalties: reordered, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Get single penalty definition by ID
+  app.get(
+    '/api/penalties/:id',
+    requireAuth as any,
+    requireRole('superadmin', 'admin', 'judge') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      const canonId = canonicalPenaltyId(req.params.id);
+      const penalty = (appState.penaltyDefinitions || []).find((p) => p.id === canonId);
+      if (!penalty) {
+        res.status(404).json({ error: `La penalización "${req.params.id}" no existe.` });
+        return;
+      }
+      res.json({ penalty });
+    }
+  );
+
+  // Create penalty definition
+  app.post(
+    '/api/penalties',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const created = createPenaltyDefinition(appState, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'penalty_definition_created',
+          details: `Penalización "${created.name}" (${created.code}) creada con deducción ${created.deduction}.`,
+        });
+        persistState();
+        res.status(201).json({ success: true, penalty: created, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Update penalty definition
+  app.put(
+    '/api/penalties/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const updated = updatePenaltyDefinition(appState, req.params.id, req.body, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'penalty_definition_updated',
+          details: `Penalización "${updated.name}" (${updated.code}) actualizada.`,
+        });
+        persistState();
+        res.json({ success: true, penalty: updated, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Activate penalty definition
+  app.post(
+    '/api/penalties/:id/activate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const activated = activatePenaltyDefinition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'penalty_definition_activated',
+          details: `Penalización "${activated.name}" (${activated.code}) activada.`,
+        });
+        persistState();
+        res.json({ success: true, penalty: activated, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Deactivate penalty definition
+  app.post(
+    '/api/penalties/:id/deactivate',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const deactivated = deactivatePenaltyDefinition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'penalty_definition_deactivated',
+          details: `Penalización "${deactivated.name}" (${deactivated.code}) desactivada.`,
+        });
+        persistState();
+        res.json({ success: true, penalty: deactivated, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Archive penalty definition
+  app.post(
+    '/api/penalties/:id/archive',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const archived = archivePenaltyDefinition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'penalty_definition_archived',
+          details: `Penalización "${archived.name}" (${archived.code}) archivada.`,
+        });
+        persistState();
+        res.json({ success: true, penalty: archived, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Delete penalty definition (safe deletion, rejects if referenced)
+  app.delete(
+    '/api/penalties/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const result = deletePenaltyDefinition(appState, req.params.id, actor);
+        appendAuditEntry(appState, {
+          userId: actor.userId,
+          userName: actor.userName,
+          userRole: actor.userRole,
+          action: 'penalty_definition_deleted',
+          details: `Penalización "${result.deletedId}" eliminada del catálogo.`,
+        });
+        persistState();
+        res.json({ success: true, deleted: result.deletedId, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // ============================================================================
+  // STEP 3E: MOTOR DE PANELES DE JURADOS Y ENFORCEMENT DE QUÓRUM
+  // ============================================================================
+
+  // Resumen de rondas y estado de quórum (debe declararse antes de /api/rounds/:id)
+  app.get(
+    '/api/rounds/summary',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        /*
+         * Aislamiento por ronda: una ronda con panel vacío o quórum incompatible
+         * (caso real de las rondas sintetizadas por la migración) hacía que
+         * `evaluateRoundQuorumStatus` lanzara y el resumen completo respondiera
+         * 400. El panel de administración dejaba de listar todas las rondas por
+         * culpa de una sola. Cada ronda reporta su propio diagnóstico.
+         */
+        const rounds = (appState.rounds || []).map((r) => {
+          const base = {
+            id: r.id,
+            name: r.name,
+            modalityId: r.modalityId,
+            status: r.status,
+            sequenceOrder: r.sequenceOrder,
+            isPanelLocked: r.isPanelLocked || false,
+            panelSize: Array.isArray(r.judgePanel?.assignedJudgeIds)
+              ? r.judgePanel.assignedJudgeIds.length
+              : 0,
+          };
+          try {
+            const quorumStatus = evaluateRoundQuorumStatus(r.id, appState);
+            return {
+              ...base,
+              quorumSatisfied: quorumStatus.quorumReached,
+              evaluatedJudges: quorumStatus.evaluatedAssignedJudgeCount,
+              requiredJudges:
+                quorumStatus.requiredJudgeCount ?? quorumStatus.assignedJudgeCount,
+              quorumError: undefined,
+            };
+          } catch (roundErr: any) {
+            return {
+              ...base,
+              quorumSatisfied: false,
+              evaluatedJudges: 0,
+              requiredJudges: 0,
+              quorumError: roundErr?.message || String(roundErr),
+            };
+          }
+        });
+        res.json({ rounds });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Listar rondas con filtros opcionales (modalityId, rulesetVersionId, status)
+  app.get(
+    '/api/rounds',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        let rounds = appState.rounds || [];
+        const { modalityId, rulesetVersionId, status } = req.query;
+        if (typeof modalityId === 'string' && modalityId) {
+          rounds = rounds.filter((r) => r.modalityId === modalityId);
+        }
+        if (typeof rulesetVersionId === 'string' && rulesetVersionId) {
+          rounds = rounds.filter((r) => r.rulesetVersionId === rulesetVersionId);
+        }
+        if (typeof status === 'string' && status) {
+          rounds = rounds.filter((r) => r.status === status);
+        }
+        res.json({ rounds, total: rounds.length });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Crear ronda canónica con panel de jurados y quórum
+  app.post(
+    '/api/rounds',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const round = createRound(req.body, appState, actor);
+        persistState();
+        res.status(201).json({ success: true, round, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Obtener detalle de ronda por ID
+  app.get(
+    '/api/rounds/:id',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const round = getRoundById(req.params.id, appState);
+        if (!round) {
+          res.status(404).json({ error: `La ronda "${req.params.id}" no existe.` });
+          return;
+        }
+        res.json({ round });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Actualizar metadatos de ronda
+  app.put(
+    '/api/rounds/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const round = updateRound(req.params.id, req.body, appState, actor);
+        persistState();
+        res.json({ success: true, round, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Eliminar ronda de forma segura (solo draft y sin notas)
+  app.delete(
+    '/api/rounds/:id',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const result = deleteRound(req.params.id, appState, actor);
+        persistState();
+        res.json({ success: true, deleted: result.deletedId, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Obtener panel de jurados efectivo de la ronda
+  app.get(
+    '/api/rounds/:id/panel',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const resolved = resolveEffectiveRoundPanel(req.params.id, appState);
+        res.json({
+          panel: resolved.panel,
+          source: resolved.source,
+          isLocked: resolved.isLocked,
+        });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Actualizar configuración del panel de jurados
+  app.put(
+    '/api/rounds/:id/panel',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const panel = updateJudgePanel(req.params.id, req.body, appState, actor);
+        persistState();
+        res.json({ success: true, panel, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Bloquear explícitamente el panel de jurados
+  app.post(
+    '/api/rounds/:id/panel/lock',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const round = lockJudgePanel(req.params.id, appState, actor);
+        persistState();
+        res.json({ success: true, round, isPanelLocked: true, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Obtener especificación de quórum de la ronda
+  app.get(
+    '/api/rounds/:id/quorum',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const round = getRoundById(req.params.id, appState);
+        if (!round) {
+          res.status(404).json({ error: `La ronda "${req.params.id}" no existe.` });
+          return;
+        }
+        res.json({ quorum: round.judgePanel.quorum });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Actualizar especificación de quórum
+  app.put(
+    '/api/rounds/:id/quorum',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const quorum = updateQuorumRequirement(req.params.id, req.body?.quorum || req.body, appState, actor);
+        persistState();
+        res.json({ success: true, quorum, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Evaluar estado en vivo de quórum
+  app.get(
+    '/api/rounds/:id/quorum/status',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const status = evaluateRoundQuorumStatus(req.params.id, appState);
+        res.json({ quorumStatus: status });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Abrir ronda para evaluación (congela panel y crea RoundSnapshot)
+  app.post(
+    '/api/rounds/:id/open',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { round, snapshot } = openRound(req.params.id, appState, actor);
+        persistState();
+        res.json({ success: true, round, status: round.status, snapshot, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Cerrar ronda (valida quórum estrictamente o aplica override con motivo)
+  app.post(
+    '/api/rounds/:id/close',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const result = closeRound(req.params.id, req.body, appState, actor);
+        persistState();
+        res.json({
+          success: true,
+          round: result.round,
+          quorumResult: result.quorumResult,
+          overridden: result.overridden || false,
+          version: appState.version,
+        });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({
+          error: err?.message || String(err),
+          quorumStatus: (err as any)?.quorumStatus,
+        });
+      }
+    }
+  );
+
+  // Finalizar y publicar ronda
+  app.post(
+    '/api/rounds/:id/finalize',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const result = finalizeRound(req.params.id, appState, actor);
+        persistState();
+        res.json({
+          success: true,
+          round: result.round,
+          quorumResult: result.quorumResult,
+          version: appState.version,
+        });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Reapertura formal de ronda (exclusiva de SuperAdmin)
+  app.post(
+    '/api/rounds/:id/reopen',
+    requireAuth as any,
+    requireRole('superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const { reason } = req.body || {};
+        const round = reopenRound(req.params.id, reason, appState, actor);
+        persistState();
+        res.json({ success: true, round, status: round.status, version: appState.version });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
+    }
+  );
+
+  // Dispensa de quórum de emergencia (Admin/SuperAdmin con motivo formal)
+  app.post(
+    '/api/rounds/:id/emergency-quorum-override',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const result = overrideQuorumEmergency(
+          req.params.id,
+          {
+            reason: req.body?.overrideReason || req.body?.reason || '',
+          },
+          appState,
+          actor
+        );
+        persistState();
+        res.json({
+          success: true,
+          round: result.round,
+          quorumResult: result.quorumResult,
+          overridden: true,
+          version: appState.version,
+        });
+      } catch (err: any) {
+        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+      }
     }
   );
 

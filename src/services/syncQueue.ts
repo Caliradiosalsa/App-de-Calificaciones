@@ -11,10 +11,15 @@ export type QueueOperationType = 'submit_score' | 'mark_absent';
  * Identifica la calificación (participante + juez) a la que apunta un ítem de la cola.
  * Ambos tipos de operación llevan esos datos en distinto lugar del payload.
  */
-function getItemTarget(item: SyncQueueItem): { dancerId?: string; judgeId?: string } {
+function getItemTarget(item: SyncQueueItem): {
+  dancerId?: string;
+  judgeId?: string;
+  roundId?: string;
+} {
   return {
     dancerId: item.payload?.submission?.dancerId || item.payload?.dancerId,
     judgeId: item.payload?.submission?.judgeId || item.payload?.judgeId,
+    roundId: item.payload?.submission?.roundId || item.payload?.roundId,
   };
 }
 
@@ -119,7 +124,8 @@ export class SyncQueue {
         return (
           item.status !== 'confirmed' &&
           target.dancerId === targetDancerId &&
-          target.judgeId === targetJudgeId
+          target.judgeId === targetJudgeId &&
+          target.roundId === (payload?.submission?.roundId || payload?.roundId)
         );
       });
       for (const stale of existingUnconfirmed) {
@@ -235,13 +241,21 @@ export class SyncQueue {
    * su bitácora de auditoría, y el ítem ya no se reenvía (la cola solo reintenta los
    * 'pending'). Lo que sí se evita es que siga presente en la cola local.
    */
-  public async removeRejectedItems(dancerId: string, judgeId: string): Promise<string[]> {
+  public async removeRejectedItems(
+    dancerId: string,
+    judgeId: string,
+    roundId?: string
+  ): Promise<string[]> {
     if (!dancerId || !judgeId) return [];
     const allItems = await this.storage.getAllItems();
     const rejected = allItems.filter((item) => {
       if (item.status !== 'failed_terminal') return false;
       const target = getItemTarget(item);
-      return target.dancerId === dancerId && target.judgeId === judgeId;
+      return (
+        target.dancerId === dancerId &&
+        target.judgeId === judgeId &&
+        (roundId ? target.roundId === roundId : !target.roundId)
+      );
     });
     for (const item of rejected) {
       await this.storage.removeItem(item.idempotencyKey);

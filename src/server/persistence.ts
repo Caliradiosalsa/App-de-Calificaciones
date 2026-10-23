@@ -2,6 +2,16 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import type { ServerDatabaseState } from '../../server.ts';
+import type {
+  CompetitionProfile,
+  CompetitionEdition,
+  Ruleset,
+  RulesetVersion,
+  Rubric,
+  RubricCriterion,
+  Round,
+} from '../types/domain.ts';
+import { INITIAL_PENALTY_DEFINITIONS } from '../types/scoring.ts';
 
 export class DatabaseCorruptError extends Error {
   constructor(message: string) {
@@ -331,6 +341,197 @@ export function isValidIsoDateString(str: any): boolean {
 
   const parsed = Date.parse(str);
   return Number.isFinite(parsed);
+}
+
+/**
+ * Promueve el estado de la base de datos de versión 1 a versión 2 (Phase 3 Core Domain & Schema Engine).
+ * Si el estado ya posee `schemaVersion: 2`, se devuelve sin cambios.
+ * De forma determinista, idempotente y no destructiva:
+ * - Sintetiza el perfil de certamen por defecto a partir de `competition`
+ * - Sintetiza la edición de certamen por defecto
+ * - Siembra el catálogo de faltas reglamentarias (INITIAL_PENALTY_DEFINITIONS)
+ * - Sintetiza la versión de reglamento base (ruleset-legacy-v1)
+ * - Sintetiza la rúbrica base a partir de los criterios existentes
+ * - Sintetiza las entidades Round para cada modalidad con enlace a su clave legacy `${catId}_${modId}`
+ * - Conserva el 100% de los datos históricos (usuarios, categorías, criterios, participantes, notas, auditoría).
+ */
+export function migrateStateV1ToV2(state: any): any {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
+  if (state.schemaVersion === 2) return state;
+
+  const migrated = { ...state, schemaVersion: 2 };
+
+  // 1. Sintetizar perfil de certamen si no existe
+  if (!migrated.competitions || !Array.isArray(migrated.competitions) || migrated.competitions.length === 0) {
+    const compSettings = state.competition || {};
+    const defaultComp: CompetitionProfile = {
+      id: compSettings.id || 'comp-legacy-default',
+      name: compSettings.name || 'Torneo DanzaJuez',
+      slug: (compSettings.name || 'torneo-danzajuez')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-|-$/g, ''),
+      country: 'Colombia',
+      city: 'Cali',
+      activeEditionId: 'edition-legacy-default',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    migrated.competitions = [defaultComp];
+  }
+
+  // 2. Sintetizar edición activa si no existe
+  if (!migrated.editions || !Array.isArray(migrated.editions) || migrated.editions.length === 0) {
+    const defaultEdition: CompetitionEdition = {
+      id: 'edition-legacy-default',
+      competitionId: migrated.competitions[0]?.id || 'comp-legacy-default',
+      name: `${migrated.competitions[0]?.name || 'Torneo'} - Edición Vigente`,
+      year: new Date().getFullYear(),
+      startDate: new Date().toISOString().split('T')[0],
+      endDate: new Date().toISOString().split('T')[0],
+      status: 'in_progress',
+      activeRulesetVersionId: 'ruleset-legacy-v1',
+      defaultScaleMin: state.competition?.minScore ?? 5,
+      defaultScaleMax: state.competition?.maxScore ?? 10,
+      defaultIncrementSteps: state.competition?.stepIncrements ?? [0.25, 0.5],
+      usesBibNumber: state.competition?.usesBibNumber ?? false,
+    };
+    migrated.editions = [defaultEdition];
+  }
+
+  // 3. Sembrar catálogo de penalizaciones si no existe
+  if (!migrated.penaltyDefinitions || !Array.isArray(migrated.penaltyDefinitions) || migrated.penaltyDefinitions.length === 0) {
+    migrated.penaltyDefinitions = [...INITIAL_PENALTY_DEFINITIONS];
+  }
+
+  // 4. Sintetizar reglamento y versión de reglamento si no existen
+  if (!migrated.rulesets || !Array.isArray(migrated.rulesets) || migrated.rulesets.length === 0) {
+    const defaultRuleset: Ruleset = {
+      id: 'ruleset-legacy-default',
+      competitionId: migrated.competitions[0]?.id || 'comp-legacy-default',
+      name: 'Reglamento Estándar DanzaJuez',
+      description: 'Reglamento base sintetizado para compatibilidad v1',
+      activeVersionId: 'ruleset-legacy-v1',
+      createdAt: new Date().toISOString(),
+      updatedAt: new Date().toISOString(),
+    };
+    migrated.rulesets = [defaultRuleset];
+  }
+
+  if (!migrated.rulesetVersions || !Array.isArray(migrated.rulesetVersions) || migrated.rulesetVersions.length === 0) {
+    const defaultRulesetVersion: RulesetVersion = {
+      id: 'ruleset-legacy-v1',
+      rulesetId: 'ruleset-legacy-default',
+      versionNumber: 1,
+      name: 'Reglamento Estándar DanzaJuez - v1',
+      isLocked: false,
+      scoringScale: {
+        minScore: state.competition?.minScore ?? 5,
+        maxScore: state.competition?.maxScore ?? 10,
+        precisionDecimals: 2,
+        stepIncrements: state.competition?.stepIncrements ?? [0.25, 0.5],
+      },
+      penaltyPolicy: {
+        minPenalty: 0.3,
+        maxPenalty: state.competition?.maxPenalty ?? 10,
+        signConvention: 'deduction_positive',
+        deductionMethod: 'per_judge',
+        authorizationPolicy: 'judge_and_admin',
+        authorizedRoles: ['judge', 'admin', 'superadmin'],
+      },
+      rubricId: 'rubric-legacy-default',
+      penaltyDefinitionIds: migrated.penaltyDefinitions.map((p: any) => p.id),
+      createdAt: new Date().toISOString(),
+    };
+    migrated.rulesetVersions = [defaultRulesetVersion];
+  }
+
+  // 5. Sintetizar rúbrica a partir de criterios vigentes
+  if (!migrated.rubrics || !Array.isArray(migrated.rubrics) || migrated.rubrics.length === 0) {
+    const criteria = Array.isArray(state.criteria) ? state.criteria : [];
+    const rubricCriteria: RubricCriterion[] = criteria.map((c: any, idx: number) => ({
+      id: c.id,
+      rubricId: 'rubric-legacy-default',
+      name: c.name,
+      description: c.name,
+      weight: 1.0,
+      scaleMin: state.competition?.minScore ?? 5,
+      scaleMax: state.competition?.maxScore ?? 10,
+      stepIncrements: state.competition?.stepIncrements ?? [0.25, 0.5],
+      order: c.order ?? idx + 1,
+      active: c.active !== false,
+    }));
+
+    const defaultRubric: Rubric = {
+      id: 'rubric-legacy-default',
+      rulesetVersionId: 'ruleset-legacy-v1',
+      editionId: 'edition-legacy-default',
+      name: 'Rúbrica Estándar',
+      version: 1,
+      isLocked: false,
+      criteria: rubricCriteria,
+      criteriaAggregation: 'arithmetic_mean',
+      judgePanelAggregation: 'arithmetic_mean',
+      scorePrecisionDecimals: 2,
+      penaltyDeductionMethod: 'per_judge',
+      penaltyAuthorization: {
+        policy: 'judge_and_admin',
+        authorizedRoles: ['judge', 'admin', 'superadmin'],
+      },
+    };
+    migrated.rubrics = [defaultRubric];
+  }
+
+  // 6. Sintetizar rondas a partir de modalidades existentes
+  if (!migrated.rounds || !Array.isArray(migrated.rounds) || migrated.rounds.length === 0) {
+    const rounds: Round[] = [];
+    if (Array.isArray(state.categories)) {
+      for (const cat of state.categories) {
+        if (Array.isArray(cat.modalities)) {
+          for (const mod of cat.modalities) {
+            const roundId = `round-${cat.id}-${mod.id}`;
+            rounds.push({
+              id: roundId,
+              categoryId: cat.id,
+              modalityId: mod.id,
+              name: `${cat.name} - ${mod.name}`,
+              type: mod.roundType || 'final',
+              sequenceOrder: mod.order || 1,
+              /*
+               * `draft` y no `open`: el panel se congela al abrir la ronda, así que una
+               * ronda migrada en `open` nacía con el panel inmutable, sin snapshot y sin
+               * forma de asignarle jueces (`PUT /panel` respondía 409). Las rondas que ya
+               * tienen notas quedan protegidas igualmente por la comprobación de notas.
+               */
+              status: 'draft',
+              isPanelLocked: false,
+              rulesetVersionId: 'ruleset-legacy-v1',
+              legacyRoundKey: `${cat.id}_${mod.id}`,
+              judgePanel: {
+                roundId,
+                assignedJudgeIds: Array.isArray(mod.assignedJudgeIds) ? [...mod.assignedJudgeIds] : [],
+                quorum: {
+                  mode: 'minimum_count',
+                  // Un quórum de 0 no es válido; el panel vacío se resuelve al asignar jueces.
+                  minJudgeCount:
+                    Array.isArray(mod.assignedJudgeIds) && mod.assignedJudgeIds.length > 0
+                      ? mod.assignedJudgeIds.length
+                      : 1,
+                },
+              },
+            });
+          }
+        }
+      }
+    }
+    migrated.rounds = rounds;
+  }
+
+  if (!migrated.roundSnapshots) {
+    migrated.roundSnapshots = {};
+  }
+
+  return migrated;
 }
 
 export type { StateStore, JsonStateStoreOptions } from './stateStore.ts';

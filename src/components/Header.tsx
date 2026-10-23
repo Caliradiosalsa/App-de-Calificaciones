@@ -252,7 +252,7 @@ export const Header: React.FC<HeaderProps> = ({
                 <span className="text-sm sm:text-base font-black tracking-tight text-white whitespace-nowrap">
                   DanzaJuez
                 </span>
-                <span className="text-[10px] font-mono font-bold px-1.5 py-0.2 rounded bg-slate-800 text-amber-400 border border-slate-700 hidden sm:inline">
+                <span className="text-xs font-mono font-bold px-1.5 py-0.2 rounded bg-slate-800 text-amber-400 border border-slate-700 hidden sm:inline">
                   PRO
                 </span>
               </div>
@@ -337,7 +337,7 @@ export const Header: React.FC<HeaderProps> = ({
                   <span className="text-xs font-bold text-white leading-tight max-w-[100px] sm:max-w-[150px] truncate">
                     {currentUser.name}
                   </span>
-                  <span className="text-[10px] text-amber-400 font-mono font-bold uppercase tracking-wider">
+                  <span className="text-xs text-amber-400 font-mono font-bold uppercase tracking-wider">
                     {currentUser.role === 'judge' ? `Juez #${currentUser.judgeIndex}` : currentUser.role}
                   </span>
                 </div>

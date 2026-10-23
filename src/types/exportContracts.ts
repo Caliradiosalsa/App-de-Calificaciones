@@ -6,12 +6,16 @@
  * resultados o inventen dorsales de forma independiente.
  */
 
+import type { RoundType } from './domain.ts';
+
 export interface ExportContext {
   generatedAt: string;
   competitionName?: string;
   categoryName?: string;
   modalityName?: string;
-  roundType?: 'preliminary' | 'semifinal' | 'final';
+  roundId?: string;
+  roundName?: string;
+  roundType?: RoundType;
   usesBibNumber: boolean;
   minScore: number;
   maxScore: number;
@@ -28,6 +32,8 @@ export interface ExportParticipantResultRecord {
   studioOrCountry?: string;
   categoryName: string;
   modalityName: string;
+  roundId?: string;
+  roundName?: string;
   judgeCount: number;
   totalAccumulated: number;
   totalPenalties: number;
@@ -161,6 +167,8 @@ export interface OfficialJsonExportEnvelope {
     categoryName?: string;
     modalityId?: string;
     modalityName?: string;
+    roundId?: string;
+    roundName?: string;
     roundType?: string;
   };
   summary: {
@@ -172,4 +180,3 @@ export interface OfficialJsonExportEnvelope {
   };
   results: OfficialJsonParticipantResult[];
 }
-

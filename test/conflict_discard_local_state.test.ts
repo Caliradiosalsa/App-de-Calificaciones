@@ -400,7 +400,11 @@ describe('Conflicto 409: la nota rechazada no pisa la versión vigente del servi
       }
 
       // El juez pulsa "Cargar la versión del servidor y descartar mi cambio".
-      const removedKeys = await client.discardRejectedScore(dancerId, JUDGE_ID);
+      const rejectedItem = await queue.getItem(rejectedKey);
+      assert.ok(rejectedItem, 'El ítem rechazado debe conservarse antes de descartarlo');
+      const rejectedRoundId =
+        rejectedItem.payload.submission?.roundId || rejectedItem.payload.roundId;
+      const removedKeys = await client.discardRejectedScore(dancerId, JUDGE_ID, rejectedRoundId);
 
       assert.deepEqual(removedKeys, [rejectedKey], 'Debe retirarse el ítem rechazado de la cola');
       assert.equal(await queue.getItem(rejectedKey), undefined, 'El ítem no debe quedar en la cola');

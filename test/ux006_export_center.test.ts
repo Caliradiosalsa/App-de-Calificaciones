@@ -162,7 +162,9 @@ test('UX-006: Results Export Center — Especificación Canónica y Batería Int
     assert.equal(xlsxRows.length, 5);
     assert.equal(xlsxRows[0][0], '1° Lugar (Oro - Podio)');
     assert.equal(xlsxRows[0][1], 'Bailarín Primero (Ángel)');
-    assert.equal(xlsxRows[0][7], 9.5); // Columna Puntaje Neto Final como número puro para Excel
+    const finalScoreColumnIndex = activeCols.findIndex((column) => column.id === 'finalNetScore');
+    assert.notEqual(finalScoreColumnIndex, -1, 'La tabla XLSX debe incluir la columna de puntaje neto final');
+    assert.equal(xlsxRows[0][finalScoreColumnIndex], 9.5); // Puntaje neto final como número puro para Excel
 
     // 5. HTML / Print
     const htmlContent = generateOfficialPrintHtml(summary, ctx);

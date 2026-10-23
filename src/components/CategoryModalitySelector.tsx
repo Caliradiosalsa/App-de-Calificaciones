@@ -1,11 +1,14 @@
 import React, { useState } from 'react';
 import { Category, Modality, Dancer, ScoreSubmission, User } from '../types/scoring';
 import { Layers, ChevronRight, Search, CheckCircle2, Users, ArrowLeft } from 'lucide-react';
+import type { Round } from '../types/domain';
+import { findScoreIndex, getModalityRounds } from '../services/roundScope';
 
 interface CategoryModalitySelectorProps {
   categories: Category[];
   dancers: Dancer[];
   scores: ScoreSubmission[];
+  rounds?: Round[];
   currentUser: User;
   onSelectRound: (categoryId: string, modalityId: string) => void;
   selectedCategoryId?: string;
@@ -16,6 +19,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
   categories,
   dancers,
   scores,
+  rounds,
   currentUser,
   onSelectRound,
   selectedCategoryId: initialCatId,
@@ -29,14 +33,36 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
 
   const selectedCategory = categories.find((c) => c.id === activeCategoryId);
 
+  const hasScoreForCurrentRound = (dancer: Dancer) => {
+    const modalityRounds = getModalityRounds(rounds, dancer.modalityId, dancer.categoryId);
+    const activeRounds = modalityRounds.filter(
+      (round) => round.status === 'open' || round.status === 'scoring'
+    );
+    const progressRound =
+      activeRounds.length === 1
+        ? activeRounds[0]
+        : activeRounds.length === 0 && modalityRounds.length === 1
+          ? modalityRounds[0]
+          : undefined;
+    if (modalityRounds.length > 0 && !progressRound) return false;
+    return findScoreIndex(
+      scores,
+      {
+        roundId: progressRound?.id,
+        dancerId: dancer.id,
+        judgeId: currentUser.id,
+      },
+      rounds,
+      dancer.categoryId
+    ) >= 0;
+  };
+
   // Helper to compute progress for a modality
   const getModalityProgress = (categoryId: string, modalityId: string) => {
     const modDancers = dancers.filter(
       (d) => d.categoryId === categoryId && d.modalityId === modalityId
     );
-    const scoredCount = modDancers.filter((d) =>
-      scores.some((s) => s.dancerId === d.id && s.judgeId === currentUser.id)
-    ).length;
+    const scoredCount = modDancers.filter(hasScoreForCurrentRound).length;
 
     return {
       total: modDancers.length,
@@ -87,11 +113,11 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
                 </div>
                 <div className="text-xs font-mono">
                   <span className="text-white font-bold text-sm">
-                    {dancers.filter((d) => scores.some((s) => s.dancerId === d.id && s.judgeId === currentUser.id)).length}
+                    {dancers.filter(hasScoreForCurrentRound).length}
                   </span>
                   <span className="text-slate-400"> de {dancers.length} bailarines calificados </span>
                   <span className="text-amber-400 font-bold">
-                    ({dancers.length > 0 ? Math.round((dancers.filter((d) => scores.some((s) => s.dancerId === d.id && s.judgeId === currentUser.id)).length / dancers.length) * 100) : 0}%)
+                    ({dancers.length > 0 ? Math.round((dancers.filter(hasScoreForCurrentRound).length / dancers.length) * 100) : 0}%)
                   </span>
                 </div>
               </div>
@@ -105,7 +131,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
                       dancers.length > 0
                         ? Math.round(
                             (dancers.filter((d) =>
-                              scores.some((s) => s.dancerId === d.id && s.judgeId === currentUser.id)
+                              hasScoreForCurrentRound(d)
                             ).length /
                               dancers.length) *
                               100
@@ -122,7 +148,7 @@ export const CategoryModalitySelector: React.FC<CategoryModalitySelectorProps> =
             {filteredCategories.map((category) => {
               const catDancers = dancers.filter((d) => d.categoryId === category.id);
               const scoredCount = catDancers.filter((d) =>
-                scores.some((s) => s.dancerId === d.id && s.judgeId === currentUser.id)
+                hasScoreForCurrentRound(d)
               ).length;
               const isAllScored = catDancers.length > 0 && scoredCount === catDancers.length;
               const catPercentage = catDancers.length > 0 ? Math.round((scoredCount / catDancers.length) * 100) : 0;

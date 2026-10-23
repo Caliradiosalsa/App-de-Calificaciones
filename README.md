@@ -1,6 +1,6 @@
 # DanzaJuez — sistema de calificación de competencias
 
-Aplicación en etapa inicial para registrar y revisar calificaciones de competencias de baile. Debe configurarse para distintos festivales, ritmos, categorías, modalidades y rúbricas. El reglamento del Festival Mundial de Salsa de Cali se toma como referencia de ejemplo, no como estructura universal.
+Aplicación en etapa inicial para registrar y revisar calificaciones de competencias de baile. Debe configurarse para distintos festivales, ritmos, categorías, modalidades, rondas y rúbricas. Las notas, los resultados y las reglas de empate se calculan para la ronda seleccionada; una nota histórica sin ronda solo se atribuye a la ronda legacy predeterminada, no a todas las rondas de la modalidad. El reglamento del Festival Mundial de Salsa de Cali se toma como referencia de ejemplo, no como estructura universal.
 
 ## Ejecutar localmente
 
@@ -22,6 +22,8 @@ El proyecto separa las pruebas unitarias y de integración de servicios de las p
 - `npm test`: ejecuta todas las pruebas unitarias, de cálculo, permisos, sesiones e integración local de dos clientes concurrentes. Es rápido y no requiere un navegador instalado.
 - `npm run test:browser`: ejecuta la prueba de navegador real con Chromium y almacenamiento nativo en IndexedDB. Valida que una calificación capturada sin conexión sobrevive al cierre total del navegador y conserva intacta su clave de idempotencia al reabrirse.
 - `npm run test:all`: ejecuta la suite completa (pruebas unitarias + navegador).
+
+Los scripts descubren archivos `.test.ts` mediante `scripts/run-tests.mjs`, sin depender de expansión de comodines del shell. La ejecución completa de las pruebas requiere Node.js 22.13 o posterior porque la suite incluye pruebas de migración SQLite con `node:sqlite`; el servidor con persistencia JSON sigue siendo compatible con Node.js 20.19 o posterior.
 
 ### Requisitos para la prueba de navegador (`npm run test:browser`)
 

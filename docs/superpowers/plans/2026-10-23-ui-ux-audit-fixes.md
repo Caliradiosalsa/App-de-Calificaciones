@@ -71,7 +71,7 @@ git commit -m "a11y: allow pinch-zoom (remove user-scalable=no)"
 
 ---
 
-### Task 2: Fix contrast — slate-500 → slate-400 (bulk)
+### Task 2: Fix contrast — slate-500 → slate-400 (bulk)  ✅ COMPLETED
 
 **Files:**
 - Modify: all `src/**/*.tsx` and `src/**/*.ts` containing `text-slate-500` (≈40 occurrences)
@@ -103,7 +103,7 @@ git add -A && git commit -m "a11y: bump text-slate-500 -> slate-400 for WCAG AA 
 
 ---
 
-### Task 3: Fix contrast — slate-600 placeholders/separators → slate-500
+### Task 3: Fix contrast — slate-600 placeholders/separators → slate-500  ✅ COMPLETED
 
 **Files:**
 - Modify: `src/**/*.tsx` containing `text-slate-600` and `placeholder:text-slate-600`
@@ -128,7 +128,7 @@ Run: `npm run lint && git add -A && git commit -m "a11y: bump text-slate-600 -> 
 
 ---
 
-### Task 4: Remove tiny text (9-10px → 12px minimum)
+### Task 4: Remove tiny text (9-10px → 12px minimum)  ✅ COMPLETED
 
 **Files:**
 - Modify: all `src/**/*.tsx` containing `text-[9px]` or `text-[10px]`
@@ -155,7 +155,7 @@ Run: `npm run lint && git add -A && git commit -m "a11y: remove sub-12px text (9
 
 ---
 
-### Task 5: Remove AI-tell side-tab borders (border-l-4)
+### Task 5: Remove AI-tell side-tab borders (border-l-4)  ✅ COMPLETED
 
 **Files:**
 - Modify: `src/App.tsx:422, 491, 568, 603`
@@ -177,7 +177,7 @@ Run: `npm run lint && git add src/App.tsx && git commit -m "ui: soften side-tab 
 
 ---
 
-### Task 6: Replace animate-bounce with exponential easing
+### Task 6: Replace animate-bounce with exponential easing  ✅ COMPLETED
 
 **Files:**
 - Modify: `src/components/ScoringSheet.tsx:2626`
@@ -199,7 +199,7 @@ Run: `npm run lint && git add src/components/ScoringSheet.tsx && git commit -m "
 
 ---
 
-### Task 7: Fix outline-none in ScoringSheet buttons
+### Task 7: Fix outline-none in ScoringSheet buttons  ✅ COMPLETED
 
 **Files:**
 - Modify: `src/components/ScoringSheet.tsx:1714, 1723`
@@ -254,7 +254,7 @@ Run: `npm run lint && git add src/index.css && git commit -m "docs: add role col
 
 ---
 
-### Task 9: Improve responsive breakpoints (desktop layout)
+### Task 9: Improve responsive breakpoints (desktop layout)  ⏸ DEFERRED (manual)
 
 **Files:**
 - Modify: `src/components/Header.tsx` (nav container), `src/App.tsx` (main layout wrapper)
@@ -304,7 +304,7 @@ Run: `npm run lint && git add src/components/Header.tsx && git commit -m "ui: ma
 
 ---
 
-### Task 11: Verify & fix icon aria-hidden
+### Task 11: Verify & fix icon aria-hidden  ⏸ DEFERRED (manual)
 
 **Files:**
 - Modify: `src/**/*.tsx` (audit only, fix as needed)
@@ -323,7 +323,7 @@ Run: `npm run lint && git add -A && git commit -m "a11y: add aria-hidden to deco
 
 ---
 
-### Task 12: Re-run impeccable detect (verification)
+### Task 12: Re-run impeccable detect (verification)  ✅ COMPLETED
 
 **Files:** none (verification only).
 

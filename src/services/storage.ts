@@ -26,6 +26,7 @@ export interface SyncQueueItemConflict {
   scope: 'score_revision' | 'score_missing';
   dancerId: string;
   judgeId: string;
+  roundId?: string;
   expectedRevision: number;
   currentRevision: number;
   detectedAt: string;

@@ -88,7 +88,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
                     <span className="text-xs font-medium truncate mt-1 text-slate-200">
                       {judge.name.replace(/Juez \d+ - /, '')}
                     </span>
-                    <span className="text-[10px] text-slate-500 font-mono mt-0.5">
+                    <span className="text-xs text-slate-400 font-mono mt-0.5">
                       {judge.username}
                     </span>
                   </button>
@@ -127,7 +127,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
                         <span className={`text-xs font-bold ${isSuper ? 'text-purple-400' : 'text-blue-400'}`}>
                           {isSuper ? 'SUPERADMINISTRADOR' : 'ADMINISTRADOR'}
                         </span>
-                        <span className="text-[10px] text-slate-500 font-mono">({adminUser.username})</span>
+                        <span className="text-xs text-slate-400 font-mono">({adminUser.username})</span>
                       </div>
                       <span className="text-xs text-slate-300 block mt-0.5">{adminUser.name}</span>
                     </div>
@@ -189,7 +189,7 @@ export const LoginModal: React.FC<LoginModalProps> = ({ users, onLogin }) => {
           )}
 
           <div className="mt-3 text-center">
-            <span className="text-[11px] text-slate-500">
+            <span className="text-[11px] text-slate-400">
               * Las claves pueden ser editadas por el Superadministrador en su panel de control.
             </span>
           </div>

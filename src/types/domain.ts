@@ -49,18 +49,26 @@ export interface DomainUser {
   role: DomainUserRole;
   editionIds?: string[];
   judgeIndex?: number;
+  active?: boolean;
+  status?: 'active' | 'inactive';
 }
 
-export interface Competition {
+export type CompetitionStatus = 'active' | 'inactive' | 'archived';
+
+export interface CompetitionProfile {
   id: string;
   name: string;
   slug: string;
   description?: string;
   country: string;
   city: string;
+  status?: CompetitionStatus;
+  activeEditionId?: string;
   createdAt: string;
   updatedAt: string;
 }
+
+export type Competition = CompetitionProfile;
 
 export type EditionStatus = 'draft' | 'registration' | 'in_progress' | 'completed' | 'archived';
 
@@ -86,6 +94,7 @@ export interface CompetitionEdition {
   startDate: string;
   endDate: string;
   status: EditionStatus;
+  activeRulesetVersionId?: string;
   /** Catálogo de tipos de participantes configurados para esta edición */
   participantTypes?: ConfigurableParticipantType[];
   // Parámetros numéricos por defecto de la edición (configurables por la organización)
@@ -96,6 +105,78 @@ export interface CompetitionEdition {
   additionalMedalists?: number;
   /** Regla de competencia: indica si los participantes utilizan dorsal/número oficial (en Salsa normalmente no se usa) */
   usesBibNumber?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+// ============================================================================
+// 1.1 REGLAMENTOS VERSIONADOS Y POLÍTICAS DE PENALIZACIÓN
+// ============================================================================
+
+export type RulesetStatus = 'active' | 'inactive' | 'archived';
+
+export interface Ruleset {
+  id: string;
+  competitionId: string;
+  name: string;
+  description?: string;
+  status?: RulesetStatus;
+  activeVersionId?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ScoringScaleConfig {
+  minScore: number;
+  maxScore: number;
+  precisionDecimals: number; // Por defecto 2 decimales
+  stepIncrements: number[]; // Ej: [0.25, 0.50]
+  defaultScore?: number;
+}
+
+export interface PenaltyPolicyConfig {
+  minPenalty?: number; // Ej: 0.01 o 0.10 (piso dinámico)
+  maxPenalty?: number; // Límite superior de deducción
+  signConvention: 'deduction_positive'; // Convención canónica: valor positivo restado del total de criterios
+  deductionMethod: PenaltyDeductionMethod;
+  authorizationPolicy?: PenaltyApplicationPolicy;
+  authorizedRoles?: DomainUserRole[];
+}
+
+export interface PenaltyDefinition {
+  id: string;
+  rulesetVersionId: string; // Vínculo canónico obligatorio al reglamento: RulesetVersion -> PenaltyDefinition
+  competitionId?: string; // Opcional por compatibilidad organizacional
+  code: string; // Ej: "FALL", "TIME_OVERFLOW", "COSTUME_FAIL"
+  name: string; // Nombre visible en interfaz y exportes
+  description?: string;
+  deduction: number; // Magnitud positiva que se resta del subtotal
+  isQuickAction: boolean; // Si aparece como botón rápido en ScoringSheet
+  quickApply?: boolean; // Alias interoperable con isQuickAction
+  displayOrder: number;
+  active: boolean; // Soft-delete / deshabilitación
+  status?: 'draft' | 'active' | 'deactivated' | 'archived';
+  metadata?: Record<string, unknown>;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export type RulesetVersionStatus = 'draft' | 'active' | 'locked' | 'archived';
+
+export interface RulesetVersion {
+  id: string;
+  rulesetId: string;
+  versionNumber: number;
+  name: string;
+  description?: string;
+  status?: RulesetVersionStatus;
+  isLocked: boolean; // Congelado una vez en uso por una ronda activa
+  scoringScale: ScoringScaleConfig;
+  penaltyPolicy: PenaltyPolicyConfig;
+  rubricId?: string;
+  penaltyDefinitionIds?: string[];
+  createdAt: string;
+  lockedAt?: string;
+  archivedAt?: string;
 }
 
 // ============================================================================
@@ -123,12 +204,26 @@ export interface Modality {
   categoryId: string;
   subcategoryId?: string; // Opcional si la modalidad aplica a una subcategoría específica
   name: string; // Ej: "Solista", "Pareja Cabaret", "Grupo Pequeño", "Mega Crew"
+  order: number;
+  /** Tipo de ronda ('preliminary' | 'semifinal' | 'final'). Si no está configurado, no se asume ronda final. */
+  roundType?: RoundType;
+  /** Medallistas adicionales configurados además del podio fijo de 3 puestos (entre 0 y 10). */
+  additionalMedalists?: number;
+  /** Identificadores de los jueces formalmente asignados al panel de esta ronda. */
+  assignedJudgeIds?: string[];
+  /** Escala mínima de calificación configurable (ej. 5.00 o 6.00) */
+  minScore?: number;
+  /** Escala máxima de calificación configurable (ej. 10.00) */
+  maxScore?: number;
+  /** Límite máximo de penalización configurable para la modalidad (override opcional) */
+  maxPenalty?: number;
+  /** Regla de competencia: indica si la modalidad utiliza dorsal (ej. Salsa normalmente false) */
+  usesBibNumber?: boolean;
   participantTypeCode?: string; // Vinculación opcional al tipo de participante configurado
   minParticipants?: number;
   maxParticipants?: number;
   minDurationSeconds?: number;
   maxDurationSeconds?: number;
-  order: number;
   metadata?: Record<string, unknown>;
 }
 
@@ -138,13 +233,21 @@ export interface Modality {
  */
 export interface Category {
   id: string;
-  editionId: string;
+  editionId?: string;
   name: string; // Etiqueta libre configurada por la organización
   order: number;
+  modalities: Modality[];
   subcategories?: Subcategory[];
-  modalities?: Modality[];
   /** Cantidad de medallistas adicionales configurados para esta categoría (0 a 10) */
   additionalMedalists?: number;
+  /** Escala mínima de calificación configurable para la categoría */
+  minScore?: number;
+  /** Escala máxima de calificación configurable para la categoría */
+  maxScore?: number;
+  /** Límite máximo de penalización configurable para la categoría (override opcional) */
+  maxPenalty?: number;
+  /** Regla de competencia: indica si la categoría utiliza dorsal */
+  usesBibNumber?: boolean;
   metadata?: Record<string, unknown>;
 }
 
@@ -222,23 +325,58 @@ export interface RoundJudgePanel {
 }
 
 /**
+ * Snapshot inmutable de configuración congelada para una ronda.
+ * Preserva las reglas, rúbrica, catálogo de deducciones y panel asignado
+ * para que ediciones administrativas posteriores a nivel global no alteren
+ * retroactivamente rondas concluidas o en curso.
+ */
+export interface RoundSnapshot {
+  roundId: string;
+  capturedAt: string;
+  rulesetVersionId: string;
+  rulesetVersionName?: string;
+  scoringScale: ScoringScaleConfig;
+  penaltyDefinitions: PenaltyDefinition[];
+  rubric: Rubric;
+  judgePanel: RoundJudgePanel;
+  qualifyingSlots?: number;
+  additionalMedalists?: number;
+  metadata?: Record<string, unknown>;
+}
+
+/**
  * Ronda de competencia para una modalidad.
  */
 export interface Round {
   id: string;
+  categoryId?: string; // Identificador canónico de categoría (o derivado para compatibilidad)
   modalityId: string;
   name: string; // Ej: "Ronda Final", "Filtro Eliminatorio"
   type: RoundType;
   sequenceOrder: number;
   status: RoundStatus;
-  /** Rúbrica versionada e inmutable asignada a esta ronda */
-  rubricVersionId: string;
+  /** Reglamento versionado e inmutable asociado a la ronda */
+  rulesetVersionId: string;
+  /** Rúbrica versionada asignada a esta ronda (compatibilidad) */
+  rubricVersionId?: string;
   /** Panel de jueces específico y quórum configurado para esta ronda */
   judgePanel: RoundJudgePanel;
+  /** Snapshot inmutable de configuración capturado al abrir o congelar la ronda */
+  snapshot?: RoundSnapshot;
+  /** Clave de resolución legacy para compatibilidad con rutas "${catId}_${modId}" */
+  legacyRoundKey?: string;
   /** Cantidad de cupos de clasificación a la siguiente ronda (si aplica) */
   qualifyingSlots?: number;
   scheduledStartTime?: string;
   actualStartTime?: string;
+  /** Indica si el panel de jueces ha sido congelado/bloqueado explícitamente o por inicio de calificación */
+  isPanelLocked?: boolean;
+  /** Indica si el cierre se ejecutó mediante dispensa/override administrativo de quórum */
+  quorumOverridden?: boolean;
+  overrideReason?: string;
+  overrideByUserId?: string;
+  closedByUserId?: string;
+  publishedByUserId?: string;
   closedAt?: string;
   publishedAt?: string;
 }
@@ -261,6 +399,8 @@ export interface RubricCriterion {
   /** Ayudas de incremento rápido para el juez (ej. 0.25, 0.50) sin impedir entrada manual */
   stepIncrements: number[];
   order: number;
+  /** Estado activo / habilitado del criterio */
+  active?: boolean;
 }
 
 /**
@@ -307,7 +447,8 @@ export interface PenaltyAuthorizationConfig {
 
 export interface Rubric {
   id: string;
-  editionId: string;
+  rulesetVersionId: string; // Vínculo canónico: RulesetVersion -> Rubric -> Criteria
+  editionId?: string; // Opcional por compatibilidad organizacional legacy
   name: string;
   version: number;
   /** Una vez utilizada en una ronda activa, queda congelada para preservar la integridad histórica */
@@ -401,6 +542,8 @@ export interface ScoreSubmission {
   /** Deducción individual aplicada por este juez (si el reglamento lo faculta) */
   penalty: number;
   penaltyReason?: string;
+  penaltyDefinitionId?: string;
+  penalties?: PenaltyInstance[];
   /** Puntaje neto resultante de este juez */
   netScore: number;
   /**
@@ -413,6 +556,24 @@ export interface ScoreSubmission {
   /** Trazabilidad de modificaciones administrativas extraordinarias */
   updatedBySuperAdminAt?: string;
   superAdminOverrideReason?: string;
+}
+
+/**
+ * Instancia de penalización aplicada por un juez o autoridad a un participante en una ronda.
+ * Preserva información histórica inmutable (nombre, código y deducción al momento de calificar).
+ */
+export interface PenaltyInstance {
+  id: string;
+  roundId?: string;
+  participantId?: string;
+  judgeId?: string;
+  penaltyDefinitionId?: string;
+  code?: string;
+  name: string;
+  deduction: number; // Magnitud positiva que se resta del total
+  reason?: string;
+  appliedAt: string;
+  metadata?: Record<string, unknown>;
 }
 
 /**
@@ -495,6 +656,7 @@ export interface TieDetection {
 export interface PodiumVote {
   id: string;
   roundId: string;
+  roundKey?: string;
   judgeId: string;
   judgeName: string;
   approved: boolean; // true = Conforme, false = En desacuerdo / A debate
@@ -505,6 +667,7 @@ export interface PodiumVote {
 export interface DebateMessage {
   id: string;
   roundId: string;
+  roundKey?: string;
   userId: string;
   userName: string;
   userRole: DomainUserRole;
@@ -605,6 +768,77 @@ export type AuditActionType =
   | 'round_status_changed'
   | 'round_published'
   | 'rubric_locked'
+  /** Eventos de gestión de configuración de certámenes (Paso 3B) */
+  | 'competition_created'
+  | 'competition_updated'
+  | 'competition_deactivated'
+  | 'competition_deleted'
+  | 'edition_created'
+  | 'edition_updated'
+  | 'edition_activated'
+  | 'edition_deactivated'
+  | 'edition_archived'
+  | 'edition_deleted'
+  | 'ruleset_created'
+  | 'ruleset_updated'
+  | 'ruleset_archived'
+  | 'ruleset_deleted'
+  | 'ruleset_version_created'
+  | 'ruleset_version_updated'
+  | 'ruleset_version_activated'
+  | 'ruleset_version_locked'
+  | 'ruleset_version_archived'
+  | 'ruleset_version_cloned'
+  | 'ruleset_version_deleted'
+  /** Eventos de gestión de rúbricas y criterios (Paso 3C) */
+  | 'rubric_created'
+  | 'rubric_updated'
+  | 'rubric_activated'
+  | 'rubric_deactivated'
+  | 'rubric_archived'
+  | 'rubric_deleted'
+  | 'rubric_cloned'
+  | 'rubric_criterion_created'
+  | 'rubric_criterion_updated'
+  | 'rubric_criterion_activated'
+  | 'rubric_criterion_deactivated'
+  | 'rubric_criterion_deleted'
+  | 'rubric_criteria_reordered'
+  /** Eventos de gestión de penalizaciones y catálogo de faltas (Paso 3D) */
+  | 'penalty_created'
+  | 'penalty_updated'
+  | 'penalty_activated'
+  | 'penalty_deactivated'
+  | 'penalty_archived'
+  | 'penalty_deleted'
+  | 'penalty_reordered'
+  | 'penalty_definition_created'
+  | 'penalty_definition_updated'
+  | 'penalty_definition_activated'
+  | 'penalty_definition_deactivated'
+  | 'penalty_definition_archived'
+  | 'penalty_definition_deleted'
+  | 'penalty_definitions_reordered'
+  | 'penalty_policy_updated'
+  // STEP 3E: PANELES DE JUECES, RONDAS Y QUÓRUM
+  | 'judge_panel_created'
+  | 'judge_panel_updated'
+  | 'judge_added_to_panel'
+  | 'judge_removed_from_panel'
+  | 'judge_panel_locked'
+  | 'quorum_created'
+  | 'quorum_updated'
+  | 'quorum_override_requested'
+  | 'round_quorum_failed'
+  | 'round_quorum_satisfied'
+  | 'round_close_blocked'
+  | 'round_closed'
+  | 'round_finalized'
+  | 'round_reopened'
+  | 'round_published'
+  | 'round_created'
+  | 'round_updated'
+  | 'round_deleted'
   /**
    * El juez recibió un 409 porque la mesa de control había corregido su nota después de
    * que la cargara. La entrada registra qué se quiso guardar y qué había vigente, para
@@ -649,3 +883,231 @@ export interface AuditLogEntry {
   newValue?: unknown;
   timestamp: string;
 }
+
+// ============================================================================
+// 10. DTOs Y RESULTADOS DE VALIDACIÓN PARA CONFIGURACIÓN (Paso 3B)
+// ============================================================================
+
+export type DomainValidationResult<T = void> =
+  | { valid: true; data?: T }
+  | { valid: false; errors: string[]; error: string };
+
+export interface CreateCompetitionPayload {
+  id?: string;
+  name: string;
+  slug: string;
+  description?: string;
+  country: string;
+  city: string;
+  activeEditionId?: string;
+}
+
+export interface UpdateCompetitionPayload {
+  name?: string;
+  slug?: string;
+  description?: string;
+  country?: string;
+  city?: string;
+  activeEditionId?: string;
+  status?: CompetitionStatus;
+}
+
+export interface CreateEditionPayload {
+  id?: string;
+  name: string;
+  year: number;
+  startDate: string;
+  endDate: string;
+  status?: EditionStatus;
+  activeRulesetVersionId?: string;
+  participantTypes?: ConfigurableParticipantType[];
+  defaultScaleMin?: number;
+  defaultScaleMax?: number;
+  defaultIncrementSteps?: number[];
+  additionalMedalists?: number;
+  usesBibNumber?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface UpdateEditionPayload {
+  name?: string;
+  year?: number;
+  startDate?: string;
+  endDate?: string;
+  status?: EditionStatus;
+  activeRulesetVersionId?: string;
+  participantTypes?: ConfigurableParticipantType[];
+  defaultScaleMin?: number;
+  defaultScaleMax?: number;
+  defaultIncrementSteps?: number[];
+  additionalMedalists?: number;
+  usesBibNumber?: boolean;
+  metadata?: Record<string, unknown>;
+}
+
+export interface CreateRulesetPayload {
+  id?: string;
+  name: string;
+  description?: string;
+  activeVersionId?: string;
+}
+
+export interface UpdateRulesetPayload {
+  name?: string;
+  description?: string;
+  status?: RulesetStatus;
+  activeVersionId?: string;
+}
+
+export interface CreateRulesetVersionPayload {
+  id?: string;
+  versionNumber?: number;
+  name: string;
+  description?: string;
+  scoringScale: ScoringScaleConfig;
+  penaltyPolicy?: PenaltyPolicyConfig;
+  rubricId?: string;
+  penaltyDefinitionIds?: string[];
+  cloneFromVersionId?: string;
+}
+
+export interface UpdateRulesetVersionPayload {
+  name?: string;
+  description?: string;
+  scoringScale?: ScoringScaleConfig;
+  penaltyPolicy?: PenaltyPolicyConfig;
+  rubricId?: string;
+  penaltyDefinitionIds?: string[];
+}
+
+export interface CreateRubricPayload {
+  id?: string;
+  rulesetVersionId: string;
+  editionId?: string;
+  name: string;
+  criteriaAggregation?: CriteriaAggregationMethod;
+  judgePanelAggregation?: JudgePanelAggregationMethod;
+  scorePrecisionDecimals?: number;
+  penaltyDeductionMethod?: PenaltyDeductionMethod;
+  penaltyAuthorization?: PenaltyAuthorizationConfig;
+  criteria?: CreateRubricCriterionPayload[];
+}
+
+export interface UpdateRubricPayload {
+  name?: string;
+  criteriaAggregation?: CriteriaAggregationMethod;
+  judgePanelAggregation?: JudgePanelAggregationMethod;
+  scorePrecisionDecimals?: number;
+  penaltyDeductionMethod?: PenaltyDeductionMethod;
+  penaltyAuthorization?: PenaltyAuthorizationConfig;
+}
+
+export interface CreateRubricCriterionPayload {
+  id?: string;
+  name: string;
+  description?: string;
+  weight?: number;
+  scaleMin?: number;
+  scaleMax?: number;
+  stepIncrements?: number[];
+  order?: number;
+  active?: boolean;
+}
+
+export interface UpdateRubricCriterionPayload {
+  name?: string;
+  description?: string;
+  weight?: number;
+  scaleMin?: number;
+  scaleMax?: number;
+  stepIncrements?: number[];
+  order?: number;
+  active?: boolean;
+}
+
+// ============================================================================
+// STEP 3D: DTOs PARA GESTIÓN DE PENALIZACIONES
+// ============================================================================
+
+export interface CreatePenaltyDefinitionPayload {
+  id?: string;
+  rulesetVersionId: string;
+  competitionId?: string;
+  code: string;
+  name: string;
+  description?: string;
+  deduction: number;
+  isQuickAction?: boolean;
+  quickApply?: boolean;
+  displayOrder?: number;
+  active?: boolean;
+  status?: 'draft' | 'active' | 'deactivated' | 'archived';
+  metadata?: Record<string, unknown>;
+}
+
+export interface UpdatePenaltyDefinitionPayload {
+  code?: string;
+  name?: string;
+  description?: string;
+  deduction?: number;
+  isQuickAction?: boolean;
+  quickApply?: boolean;
+  displayOrder?: number;
+  active?: boolean;
+  status?: 'draft' | 'active' | 'deactivated' | 'archived';
+  metadata?: Record<string, unknown>;
+}
+
+export interface ReorderPenaltyDefinitionsPayload {
+  rulesetVersionId: string;
+  penaltyDefinitionIds: string[];
+}
+
+// ============================================================================
+// STEP 3E: DTOs PARA GESTIÓN DE PANELES DE JUECES, RONDAS Y QUÓRUM
+// ============================================================================
+
+export interface CreateRoundPayload {
+  id?: string;
+  categoryId?: string;
+  modalityId: string;
+  name: string;
+  type?: RoundType;
+  sequenceOrder?: number;
+  rulesetVersionId?: string;
+  rubricVersionId?: string;
+  qualifyingSlots?: number;
+  judgePanel?: Partial<RoundJudgePanel>;
+}
+
+export interface UpdateRoundPayload {
+  name?: string;
+  sequenceOrder?: number;
+  qualifyingSlots?: number;
+  scheduledStartTime?: string;
+  actualStartTime?: string;
+}
+
+export interface UpdateJudgePanelPayload {
+  assignedJudgeIds?: string[];
+  authorizedPenaltyJudgeIds?: string[];
+  headJudgeId?: string;
+  quorum?: QuorumRequirement;
+}
+
+export interface UpdateQuorumPayload {
+  quorum: QuorumRequirement;
+}
+
+export interface CloseRoundPayload {
+  forceClose?: boolean;
+  overrideReason?: string;
+}
+
+export interface EmergencyQuorumOverridePayload {
+  reason: string;
+  adjustedQuorum?: QuorumRequirement;
+}
+
+
+

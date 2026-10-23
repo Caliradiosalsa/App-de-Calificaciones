@@ -24,6 +24,9 @@ import {
 } from '../utils/numberParser';
 import { buildCsvContent, sanitizeFilename, getExportPositionLabel } from '../utils/exportFormatter';
 import { calculateRoundResults } from '../utils/roundResults';
+import { resolveEffectiveRoundPanel } from '../services/judgePanelEngine';
+import { isLegacyDefaultRound } from '../services/roundScope';
+import type { Round } from '../types/domain';
 import {
   Shield,
   Key,
@@ -360,6 +363,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       'Artista / Grupo',
       'Categoría',
       'Modalidad',
+      'Ronda',
       'Academia / Procedencia',
       'Jueces que Evaluaron',
       'Promedio Criterios Base',
@@ -375,24 +379,43 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     categories.forEach((cat) => {
       cat.modalities.forEach((mod) => {
         const roundKey = `${cat.id}_${mod.id}`;
-        const summary = calculateRoundResults({
-          category: cat,
-          modality: mod,
-          dancers,
-          scores,
-          competition: activeCompetition,
-          tieResolution: activeTieResolutions?.[roundKey],
-          options: {
-            includeUnassignedScoresIfNoPanel: true,
-            applyTieResolution: true,
-          },
-        });
+        const modalityRounds = (fullDatabaseState.rounds || []).filter(
+          (round) =>
+            round.modalityId === mod.id &&
+            (!round.categoryId || round.categoryId === cat.id)
+        );
+        const resultRounds: Array<Round | undefined> =
+          modalityRounds.length > 0 ? modalityRounds : [undefined];
 
-        if (summary.rankedResults.length === 0) return;
+        resultRounds.forEach((round) => {
+          const summary = calculateRoundResults({
+            category: cat,
+            modality: mod,
+            dancers,
+            scores,
+            competition: activeCompetition,
+            judgePanel: resolveEffectiveRoundPanel(
+              round?.id || mod.id,
+              fullDatabaseState
+            ).panel.assignedJudgeIds,
+            roundId: round?.id,
+            roundType: round?.type ?? mod.roundType,
+            tieResolution:
+              (round ? activeTieResolutions?.[round.id] : undefined) ||
+              (!round || isLegacyDefaultRound(round, fullDatabaseState.rounds)
+                ? activeTieResolutions?.[roundKey]
+                : undefined),
+            options: {
+              includeUnassignedScoresIfNoPanel: true,
+              applyTieResolution: true,
+              includeLegacyUnscopedScores:
+                !round || isLegacyDefaultRound(round, fullDatabaseState.rounds),
+            },
+          });
 
-        const usesBibForRound = isBibNumberEnabled(activeCompetition, cat, mod);
-
-        summary.rankedResults.forEach((r) => {
+          if (summary.rankedResults.length === 0) return;
+          const usesBibForRound = isBibNumberEnabled(activeCompetition, cat, mod);
+          summary.rankedResults.forEach((r) => {
           const posText = getExportPositionLabel(r);
 
           const judgeBreakdown =
@@ -417,6 +440,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             r.dancer.name,
             r.categoryName,
             r.modalityName,
+            round?.name || round?.id || 'Sin ronda (legacy)',
             r.dancer.studioOrCountry || 'Independiente',
             r.judgeCount.toString(),
             criteriaBaseAvg,
@@ -427,6 +451,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
           ];
 
           rows.push(rowData);
+          });
         });
       });
     });
@@ -454,6 +479,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       'Artista / Bailarín',
       'Categoría',
       'Modalidad',
+      'Ronda',
       'Total Criterios',
       'Penalización',
       'Motivo de Falta',
@@ -464,6 +490,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       const dancer = dancers.find((d) => d.id === s.dancerId);
       const cat = categories.find((c) => c.id === dancer?.categoryId);
       const mod = cat?.modalities.find((m) => m.id === dancer?.modalityId);
+      const roundName = fullDatabaseState.rounds?.find((round) => round.id === s.roundId)?.name;
 
       return [
         s.id,
@@ -473,6 +500,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         dancer?.name || '',
         cat?.name || '',
         mod?.name || '',
+        roundName || s.roundId || 'Sin ronda (legacy)',
         formatScore(s.totalCriteria),
         formatScore(s.penalty),
         s.penaltyReason || '',
@@ -500,6 +528,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
       const dancer = dancers.find((d) => d.id === s.dancerId);
       const cat = categories.find((c) => c.id === dancer?.categoryId);
       const mod = cat?.modalities.find((m) => m.id === dancer?.modalityId);
+      const roundName = fullDatabaseState.rounds?.find((round) => round.id === s.roundId)?.name;
 
       return {
         'ID Calificación': s.id,
@@ -509,6 +538,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
         Bailarín: dancer?.name || '',
         Categoría: cat?.name || '',
         Modalidad: mod?.name || '',
+        Ronda: roundName || s.roundId || 'Sin ronda (legacy)',
         'Total Criterios': s.totalCriteria,
         'Penalización / Deducción': s.penalty,
         'Motivo Falta': s.penaltyReason || '',
@@ -774,7 +804,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                 </div>
                 <div>
                   <label className="block text-[11px] text-slate-400 mb-1">
-                    Contraseña Inicial <span className="text-slate-500">(opcional)</span>
+                    Contraseña Inicial <span className="text-slate-400">(opcional)</span>
                   </label>
                   <input
                     type="password"
@@ -865,7 +895,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                             className="px-2.5 py-1 bg-slate-950 border border-purple-400 rounded-lg text-xs text-amber-300 font-mono"
                           />
                         ) : (
-                          <span className="text-slate-500 font-mono text-xs">••••••</span>
+                          <span className="text-slate-400 font-mono text-xs">••••••</span>
                         )}
                       </td>
 
@@ -987,7 +1017,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                           formatScore(s.finalScore)
                         )}
                       </td>
-                      <td className="p-3 text-[11px] text-slate-500 font-mono">
+                      <td className="p-3 text-[11px] text-slate-400 font-mono">
                         {new Date(s.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </td>
                       <td className="p-3 text-right">
@@ -1019,7 +1049,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                               onClick={() => {
                                 if (confirm('¿Eliminar esta puntuación?')) onDeleteScore(s.id);
                               }}
-                              className="p-1 text-slate-500 hover:text-rose-400"
+                              className="p-1 text-slate-400 hover:text-rose-400"
                               title="Eliminar puntuación"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
@@ -1206,7 +1236,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     placeholder="5.00"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-purple-400 focus:outline-hidden"
                   />
-                  <span className="text-[10px] text-slate-500 mt-1 block">
+                  <span className="text-xs text-slate-400 mt-1 block">
                     Escala mínima obligatoria aplicada en la validación y cálculo de podio.
                   </span>
                 </div>
@@ -1223,7 +1253,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     placeholder="10.00"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-purple-400 focus:outline-hidden"
                   />
-                  <span className="text-[10px] text-slate-500 mt-1 block">
+                  <span className="text-xs text-slate-400 mt-1 block">
                     Límite máximo general por criterio.
                   </span>
                 </div>
@@ -1240,7 +1270,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
                     placeholder="3.00 (predeterminado)"
                     className="w-full px-3 py-2 bg-slate-950 border border-slate-700 rounded-xl text-xs text-white font-mono focus:border-purple-400 focus:outline-hidden"
                   />
-                  <span className="text-[10px] text-slate-500 mt-1 block">
+                  <span className="text-xs text-slate-400 mt-1 block">
                     Límite de deducción. Vacío hereda el valor por defecto (3.00).
                   </span>
                 </div>

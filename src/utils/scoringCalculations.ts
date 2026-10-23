@@ -15,6 +15,8 @@ import type {
   JudgePanelAggregationMethod,
   QuorumRequirement,
   RoundJudgePanel,
+  Round,
+  RoundSnapshot,
   RoundType,
   RubricCriterion,
 } from '../types/domain';
@@ -902,6 +904,7 @@ export function detectProvisionalTies(
 
 export interface ConvocationMessageItem {
   id: string;
+  roundId?: string;
   roundKey: string;
   userId: string;
   userName?: string;
@@ -944,6 +947,8 @@ export function shouldNotifyJudgeOfConvocation(
     maxAgeMs?: number;
     now?: number;
     dismissedIds?: string[];
+    rounds?: Round[];
+    roundSnapshots?: Record<string, RoundSnapshot>;
   }
 ): boolean {
   if (!user || user.role !== 'judge') return false;
@@ -957,12 +962,73 @@ export function shouldNotifyJudgeOfConvocation(
   // Descartado localmente por este usuario
   if (options?.dismissedIds && options.dismissedIds.includes(msg.id)) return false;
 
-  // Localizar la ronda y validar pertenencia al panel asignado
-  const [catId, modId] = msg.roundKey.split('_');
-  const cat = categories.find((c) => c.id === catId);
-  const mod = cat?.modalities.find((m) => m.id === modId);
+  // Modalidad dueña de la clave `${catId}_${modId}` del mensaje (para el fallback legacy).
+  const modalityByRoundKey = categories
+    .flatMap((category) =>
+      category.modalities.map((item) => ({ categoryId: category.id, modality: item }))
+    )
+    .filter(({ categoryId, modality: item }) => `${categoryId}_${item.id}` === msg.roundKey)[0];
 
-  const isAssigned = Array.isArray(mod?.assignedJudgeIds) && mod.assignedJudgeIds.includes(user.id);
+  let assignedJudgeIds: string[] | undefined;
+  if (msg.roundId) {
+    const round = options?.rounds?.find((candidate) => candidate.id === msg.roundId);
+    if (!round) return false;
+    const snapshot = round.snapshot || options?.roundSnapshots?.[round.id];
+    const panel = snapshot?.judgePanel || round.judgePanel;
+    const isSyntheticLegacyRound =
+      round.id === `round-${round.categoryId}-${round.modalityId}` &&
+      round.legacyRoundKey === msg.roundKey &&
+      round.rulesetVersionId === 'ruleset-legacy-v1';
+    /*
+     * Family C / Q1: solo la ronda LEGACY sintetizada, sin snapshot ni bloqueo y con el
+     * panel vacío que la migración dejó, hereda el panel vivo de la modalidad. Un
+     * snapshot o panel MODERNO vacío sigue siendo autoritativo y NO cae al panel vivo:
+     * ahí `assignedJudgeIds` queda vacío y no se notifica a nadie.
+     */
+    const useLiveModalityPanel =
+      !snapshot &&
+      !round.isPanelLocked &&
+      isSyntheticLegacyRound &&
+      panel.assignedJudgeIds.length === 0;
+    assignedJudgeIds = useLiveModalityPanel
+      ? modalityByRoundKey?.modality?.assignedJudgeIds
+      : panel.assignedJudgeIds;
+  } else {
+    const matchingCategories = categories
+      .flatMap((category) =>
+        category.modalities.map((item) => ({
+          categoryId: category.id,
+          modality: item,
+        }))
+      )
+      .filter(({ categoryId, modality: item }) => `${categoryId}_${item.id}` === msg.roundKey);
+    const { categoryId, modality } = matchingCategories[0] || {};
+    const matchingRounds = (options?.rounds || []).filter(
+      (round) =>
+        round.modalityId === modality?.id &&
+        (!round.categoryId || round.categoryId === categoryId)
+    );
+    const legacyRound = matchingRounds.find(
+      (round) =>
+        round.id === `round-${categoryId}-${modality?.id}` &&
+        round.legacyRoundKey === msg.roundKey &&
+        round.rulesetVersionId === 'ruleset-legacy-v1'
+    );
+    if (matchingRounds.length > 0 && !legacyRound) return false;
+
+    if (legacyRound) {
+      const snapshot = legacyRound.snapshot || options?.roundSnapshots?.[legacyRound.id];
+      const panel = snapshot?.judgePanel || legacyRound.judgePanel;
+      assignedJudgeIds =
+        panel.assignedJudgeIds.length > 0 || legacyRound.isPanelLocked
+          ? panel.assignedJudgeIds
+          : modality?.assignedJudgeIds;
+    } else {
+      assignedJudgeIds = modality?.assignedJudgeIds;
+    }
+  }
+
+  const isAssigned = Array.isArray(assignedJudgeIds) && assignedJudgeIds.includes(user.id);
   if (!isAssigned) return false;
 
   // Caducidad temporal (5 minutos por defecto)
@@ -974,5 +1040,3 @@ export function shouldNotifyJudgeOfConvocation(
 
   return true;
 }
-
-

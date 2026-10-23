@@ -2,6 +2,79 @@
  * Types and interfaces for Dance Scoring System
  */
 
+export type {
+  CompetitionProfile,
+  Competition,
+  CompetitionEdition,
+  EditionStatus,
+  ConfigurableParticipantType,
+  Ruleset,
+  RulesetVersion,
+  ScoringScaleConfig,
+  PenaltyPolicyConfig,
+  PenaltyDefinition,
+  PenaltyInstance,
+  Rubric,
+  RubricCriterion,
+  CriteriaAggregationMethod,
+  JudgePanelAggregationMethod,
+  PenaltyDeductionMethod,
+  PenaltyApplicationPolicy,
+  PenaltyAuthorizationConfig,
+  Round,
+  RoundType,
+  RoundStatus,
+  RoundSnapshot,
+  RoundJudgePanel,
+  QuorumMode,
+  QuorumRequirement,
+  MinimumCountQuorumRequirement,
+  PercentageQuorumRequirement,
+  BothRequiredQuorumRequirement,
+  Participant,
+  ParticipantRoundStatus,
+  ParticipantRegistration,
+  DomainUserRole,
+  CompetitionStatus,
+  RulesetStatus,
+  RulesetVersionStatus,
+  DomainValidationResult,
+  CreateCompetitionPayload,
+  UpdateCompetitionPayload,
+  CreateEditionPayload,
+  UpdateEditionPayload,
+  CreateRulesetPayload,
+  UpdateRulesetPayload,
+  CreateRulesetVersionPayload,
+  UpdateRulesetVersionPayload,
+  CreatePenaltyDefinitionPayload,
+  UpdatePenaltyDefinitionPayload,
+  ReorderPenaltyDefinitionsPayload,
+  CreateRoundPayload,
+  UpdateRoundPayload,
+  UpdateJudgePanelPayload,
+  UpdateQuorumPayload,
+  CloseRoundPayload,
+  EmergencyQuorumOverridePayload,
+} from './domain.ts';
+
+import type {
+  CompetitionProfile,
+  CompetitionEdition,
+  Ruleset,
+  RulesetVersion,
+  Rubric,
+  PenaltyDefinition,
+  PenaltyInstance,
+  Round,
+  RoundSnapshot,
+  ScoringScaleConfig,
+  RoundJudgePanel,
+} from './domain.ts';
+
+/** Identificador canónico del reglamento v1 sintetizado para compatibilidad legacy */
+export const DEFAULT_LEGACY_RULESET_VERSION_ID = 'ruleset-legacy-v1';
+
 export type UserRole = 'judge' | 'admin' | 'superadmin';
 
 export interface User {
@@ -10,6 +83,8 @@ export interface User {
   name: string;
   role: UserRole;
   judgeIndex?: number; // 1 to 10
+  active?: boolean;
+  status?: 'active' | 'inactive';
 }
 
 export interface GeneratedCredential {
@@ -57,6 +132,7 @@ export const MAX_SUPPORTED_SCORE = 100;
 
 export interface Category {
   id: string;
+  editionId?: string;
   name: string;
   order: number;
   modalities: Modality[];
@@ -107,11 +183,21 @@ export interface CriteriaScores {
 export interface ScoreSubmission {
   id: string;
   dancerId: string;
+  /**
+   * Ronda canónica a la que se atribuye la nota (Step 3E).
+   *
+   * Opcional por compatibilidad con notas históricas y con dispositivos que aún no
+   * envían `roundId`. Cuando está presente, el quórum cuenta la nota únicamente para
+   * esa ronda; cuando falta, se resuelve por modalidad del participante (legacy).
+   */
+  roundId?: string;
   judgeId: string;
   judgeName: string;
   criteriaScores: CriteriaScores;
   penalty: number; // Deducción reglamentaria (hasta el límite máximo configurado, o 0 si ninguna)
   penaltyReason?: string;
+  penaltyDefinitionId?: string;
+  penalties?: PenaltyInstance[];
   totalCriteria: number;
   finalScore: number; // totalCriteria - penalty
   timestamp: string;
@@ -174,6 +260,8 @@ export interface ScoreSubmission {
 
 export interface PodiumVote {
   id: string;
+  /** Canonical identity for a modern round; omitted only for legacy modality-wide votes. */
+  roundId?: string;
   roundKey: string; // categoryId_modalityId
   judgeId: string;
   judgeName: string;
@@ -184,6 +272,8 @@ export interface PodiumVote {
 
 export interface DebateMessage {
   id: string;
+  /** Canonical identity for a modern round; omitted only for legacy modality-wide messages. */
+  roundId?: string;
   roundKey: string; // categoryId_modalityId
   userId: string;
   userName: string;
@@ -200,10 +290,12 @@ export interface JudgeActivePresence {
   dancerName: string;
   categoryId: string;
   modalityId: string;
+  roundId?: string;
   timestamp: string;
 }
 
 export interface TieResolutionRecord {
+  roundId?: string;
   method: 'jury_deliberation' | 'tie_breaker_round';
   participatingJudgeIds: string[];
   resolvedRanking: {
@@ -259,6 +351,17 @@ export interface ScoreReviewRequest {
 }
 
 export interface AppDatabaseState {
+  schemaVersion?: 1 | 2;
+  competitions?: CompetitionProfile[];
+  editions?: CompetitionEdition[];
+  rulesets?: Ruleset[];
+  rulesetVersions?: RulesetVersion[];
+  rubrics?: Rubric[];
+  penaltyDefinitions?: PenaltyDefinition[];
+  rounds?: Round[];
+  roundSnapshots?: Record<string, RoundSnapshot>;
+  auditLog?: any[];
+
   competition?: CompetitionSettings;
   users: User[];
   categories: Category[];
@@ -272,6 +375,283 @@ export interface AppDatabaseState {
   tieResolutions?: Record<string, TieResolutionRecord>;
   scoreReviewRequests?: ScoreReviewRequest[];
   version: number;
+}
+
+/**
+ * Resuelve una clave de ronda que puede ser un id canónico de Round ("round-..."),
+ * un legacyRoundKey ("${catId}_${modId}") o el id de una modalidad ("mod-...").
+ * Garantiza total retrocompatibilidad con clientes y rutas legacy.
+ */
+export function resolveRoundKey(roundKeyOrId: string, state: AppDatabaseState): Round | undefined {
+  if (!roundKeyOrId) return undefined;
+
+  // 1. Búsqueda directa por id en state.rounds
+  if (state.rounds) {
+    const directMatch = state.rounds.find((r) => r.id === roundKeyOrId);
+    if (directMatch) return directMatch;
+
+    // 2. Búsqueda por legacyRoundKey
+    const legacyKeyMatch = state.rounds.find((r) => r.legacyRoundKey === roundKeyOrId);
+    if (legacyKeyMatch) return legacyKeyMatch;
+
+    // 3. Búsqueda por "${categoryId}_${modalityId}" o modalidad directa
+    const combinedMatch = state.rounds.find(
+      (r) => `${r.categoryId || ''}_${r.modalityId}` === roundKeyOrId || r.modalityId === roundKeyOrId
+    );
+    if (combinedMatch) return combinedMatch;
+  }
+
+  // 4. Fallback sintético sobre categories y modalities si aún no se ha migrado a state.rounds
+  if (state.categories) {
+    for (const cat of state.categories) {
+      if (cat.modalities) {
+        for (const mod of cat.modalities) {
+          const legacyKey = `${cat.id}_${mod.id}`;
+          if (legacyKey === roundKeyOrId || mod.id === roundKeyOrId) {
+            return {
+              id: `round-${cat.id}-${mod.id}`,
+              categoryId: cat.id,
+              modalityId: mod.id,
+              name: `${cat.name} - ${mod.name}`,
+              type: mod.roundType || 'final',
+              sequenceOrder: mod.order || 1,
+              status: 'open',
+              rulesetVersionId: 'ruleset-legacy-v1',
+              legacyRoundKey: legacyKey,
+              judgePanel: {
+                roundId: `round-${cat.id}-${mod.id}`,
+                assignedJudgeIds: mod.assignedJudgeIds ? [...mod.assignedJudgeIds] : [],
+                quorum: {
+                  mode: 'minimum_count',
+                  minJudgeCount: mod.assignedJudgeIds ? mod.assignedJudgeIds.length : 1,
+                },
+              },
+            };
+          }
+        }
+      }
+    }
+  }
+
+  return undefined;
+}
+
+/**
+ * Obtiene la configuración de escala de puntuación efectiva respetando la jerarquía:
+ * RoundSnapshot -> Modalidad -> Categoría -> RulesetVersion -> Competencia -> valor por defecto (5.00 a 10.00).
+ */
+export function getEffectiveScoringScale(
+  modalityId: string | undefined,
+  state: AppDatabaseState
+): ScoringScaleConfig {
+  if (modalityId && state.rounds) {
+    const round = state.rounds.find((r) => r.modalityId === modalityId || r.id === modalityId);
+    if (round?.snapshot?.scoringScale) {
+      return round.snapshot.scoringScale;
+    }
+  }
+
+  let matchedModality: Modality | undefined;
+  let matchedCategory: Category | undefined;
+  if (modalityId && state.categories) {
+    for (const cat of state.categories) {
+      const mod = cat.modalities?.find((m) => m.id === modalityId);
+      if (mod) {
+        matchedModality = mod;
+        matchedCategory = cat;
+        break;
+      }
+    }
+  }
+
+  // Resolver reglas de RulesetVersion si existe
+  let rulesetScale: ScoringScaleConfig | undefined;
+  if (modalityId && state.rounds) {
+    const round = state.rounds.find((r) => r.modalityId === modalityId || r.id === modalityId);
+    if (round?.rulesetVersionId && state.rulesetVersions) {
+      const rv = state.rulesetVersions.find((v) => v.id === round.rulesetVersionId);
+      if (rv?.scoringScale) {
+        rulesetScale = rv.scoringScale;
+      }
+    }
+  }
+  if (!rulesetScale && state.rulesetVersions && state.rulesetVersions.length > 0) {
+    const activeRvId = state.editions?.[0]?.activeRulesetVersionId;
+    const rv = (activeRvId ? state.rulesetVersions.find((v) => v.id === activeRvId) : undefined) || state.rulesetVersions[0];
+    if (rv?.scoringScale) {
+      rulesetScale = rv.scoringScale;
+    }
+  }
+
+  const min = matchedModality?.minScore ?? matchedCategory?.minScore ?? rulesetScale?.minScore ?? state.competition?.minScore ?? 5.0;
+  const max = matchedModality?.maxScore ?? matchedCategory?.maxScore ?? rulesetScale?.maxScore ?? state.competition?.maxScore ?? 10.0;
+  const steps = rulesetScale?.stepIncrements ?? state.competition?.stepIncrements ?? [0.25, 0.5];
+  const precision = rulesetScale?.precisionDecimals ?? 2;
+
+  return {
+    minScore: min,
+    maxScore: max,
+    precisionDecimals: precision,
+    stepIncrements: steps,
+    defaultScore: min,
+  };
+}
+
+/**
+ * Obtiene el catálogo de faltas reglamentarias efectivo con aislamiento estricto por certamen y versión:
+ * Tier 1: RoundSnapshot congelado de la ronda (inmutable)
+ * Tier 2: RulesetVersion vinculada a la ronda (resuelve por penaltyDefinitionIds o rulesetVersionId)
+ * Tier 3: RulesetVersion activa de la edición de certamen
+ * Tier 4: state.penaltyDefinitions existentes
+ * Tier 5: INITIAL_PENALTY_DEFINITIONS (semilla de arranque / bases no migradas)
+ */
+export function getEffectivePenaltyDefinitions(
+  state: AppDatabaseState,
+  roundIdOrModalityId?: string
+): PenaltyDefinition[] {
+  let matchedRound: Round | undefined;
+  if (roundIdOrModalityId && state.rounds) {
+    matchedRound = state.rounds.find(
+      (r) => r.id === roundIdOrModalityId || r.modalityId === roundIdOrModalityId || r.legacyRoundKey === roundIdOrModalityId
+    );
+    if (matchedRound?.snapshot?.penaltyDefinitions) {
+      return matchedRound.snapshot.penaltyDefinitions;
+    }
+  }
+
+  // Tier 1b: Resolver si roundIdOrModalityId coincide directamente con un rulesetVersionId
+  if (roundIdOrModalityId && state.rulesetVersions) {
+    const directRv = state.rulesetVersions.find((r) => r.id === roundIdOrModalityId);
+    if (directRv) {
+      if (Array.isArray(directRv.penaltyDefinitionIds)) {
+        const definitions = state.penaltyDefinitions || [];
+        const penaltyIds = directRv.penaltyDefinitionIds;
+        return definitions.filter((p) => penaltyIds.includes(p.id));
+      }
+      if (state.penaltyDefinitions) {
+        return state.penaltyDefinitions.filter((p) => p.rulesetVersionId === directRv.id);
+      }
+      return [];
+    }
+  }
+
+  // Tier 2: Resolver a partir del rulesetVersionId de la ronda
+  if (matchedRound?.rulesetVersionId && state.rulesetVersions) {
+    const rv = state.rulesetVersions.find((r) => r.id === matchedRound!.rulesetVersionId);
+    if (rv) {
+      if (Array.isArray(rv.penaltyDefinitionIds)) {
+        // Si el reglamento declara explícitamente una lista (incluso vacía []), se respeta estrictamente sin fugas
+        const definitions = state.penaltyDefinitions || [];
+        const penaltyIds = rv.penaltyDefinitionIds;
+        return definitions.filter((p) => penaltyIds.includes(p.id));
+      }
+      if (state.penaltyDefinitions) {
+        return state.penaltyDefinitions.filter((p) => p.rulesetVersionId === rv.id);
+      }
+      return [];
+    }
+  }
+
+  // Tier 3: Resolver a partir de la edición activa
+  const activeEdition = state.editions?.[0];
+  if (activeEdition?.activeRulesetVersionId && state.rulesetVersions) {
+    const rv = state.rulesetVersions.find((r) => r.id === activeEdition.activeRulesetVersionId);
+    if (rv) {
+      if (Array.isArray(rv.penaltyDefinitionIds)) {
+        const definitions = state.penaltyDefinitions || [];
+        const penaltyIds = rv.penaltyDefinitionIds;
+        return definitions.filter((p) => penaltyIds.includes(p.id));
+      }
+      if (state.penaltyDefinitions) {
+        return state.penaltyDefinitions.filter((p) => p.rulesetVersionId === rv.id);
+      }
+      return [];
+    }
+  }
+
+  // Tier 4: Catálogo general en state.penaltyDefinitions si existe
+  if (state.penaltyDefinitions && state.penaltyDefinitions.length > 0) {
+    return state.penaltyDefinitions;
+  }
+
+  // Tier 5: Semilla por defecto EXCLUSIVAMENTE para certámenes v1 no migrados (sin versiones de reglamento)
+  if (!state.rulesetVersions || state.rulesetVersions.length === 0) {
+    return INITIAL_PENALTY_DEFINITIONS;
+  }
+
+  return [];
+}
+
+/**
+ * Captura un snapshot inmutable de configuración congelada para una ronda.
+ * Realiza clonado profundo de escala de calificación, faltas reglamentarias,
+ * rúbrica de criterios y panel de jueces asignado para garantizar total aislamiento
+ * frente a mutaciones futuras del certamen o reglamento.
+ */
+export function createRoundSnapshot(
+  roundOrState: Round | AppDatabaseState,
+  stateOrRound: AppDatabaseState | Round
+): RoundSnapshot {
+  const isFirstRound = roundOrState && typeof roundOrState === 'object' && 'modalityId' in roundOrState;
+  const round: Round = (isFirstRound ? roundOrState : stateOrRound) as Round;
+  const state: AppDatabaseState = (isFirstRound ? stateOrRound : roundOrState) as AppDatabaseState;
+  const scoringScale = getEffectiveScoringScale(round.modalityId, state);
+  const penaltyDefinitions = getEffectivePenaltyDefinitions(state, round.id || round.modalityId);
+
+  const rulesetVersion = state.rulesetVersions?.find((rv) => rv.id === round.rulesetVersionId);
+
+  let rubric: Rubric | undefined;
+  if (rulesetVersion?.rubricId && state.rubrics) {
+    rubric = state.rubrics.find((r) => r.id === rulesetVersion.rubricId);
+  }
+  if (!rubric && state.rubrics && state.rubrics.length > 0) {
+    rubric = state.rubrics.find((r) => r.rulesetVersionId === round.rulesetVersionId) || state.rubrics[0];
+  }
+  if (!rubric) {
+    const criteriaList = Array.isArray(state.criteria) ? state.criteria : [];
+    rubric = {
+      id: `rubric-snapshot-${round.id}`,
+      rulesetVersionId: round.rulesetVersionId || DEFAULT_LEGACY_RULESET_VERSION_ID,
+      name: 'Rúbrica de Ronda',
+      version: 1,
+      isLocked: true,
+      criteria: criteriaList.map((c, idx) => ({
+        id: c.id,
+        rubricId: `rubric-snapshot-${round.id}`,
+        name: c.name,
+        description: c.name,
+        weight: 1.0,
+        scaleMin: scoringScale.minScore,
+        scaleMax: scoringScale.maxScore,
+        stepIncrements: scoringScale.stepIncrements,
+        order: c.order ?? idx + 1,
+        active: c.active !== false,
+      })),
+      criteriaAggregation: 'arithmetic_mean',
+      judgePanelAggregation: 'arithmetic_mean',
+      scorePrecisionDecimals: scoringScale.precisionDecimals,
+      penaltyDeductionMethod: 'per_judge',
+      penaltyAuthorization: {
+        policy: 'judge_and_admin',
+        authorizedRoles: ['judge', 'admin', 'superadmin'],
+      },
+    };
+  }
+
+  const snapshot: RoundSnapshot = {
+    roundId: round.id,
+    capturedAt: new Date().toISOString(),
+    rulesetVersionId: round.rulesetVersionId || DEFAULT_LEGACY_RULESET_VERSION_ID,
+    rulesetVersionName: rulesetVersion?.name,
+    scoringScale: JSON.parse(JSON.stringify(scoringScale)),
+    penaltyDefinitions: JSON.parse(JSON.stringify(penaltyDefinitions)),
+    rubric: JSON.parse(JSON.stringify(rubric)),
+    judgePanel: round.judgePanel
+      ? JSON.parse(JSON.stringify(round.judgePanel))
+      : { roundId: round.id, assignedJudgeIds: [], quorum: { mode: 'minimum_count', minJudgeCount: 1 } },
+  };
+
+  return snapshot;
 }
 
 /**
@@ -380,7 +760,8 @@ export function hasMaxTwoDecimals(num: number): boolean {
  * - Negativos o más de 2 decimales: inválidos.
  */
 export function validateMaxPenaltyConfig(
-  val: number | null | undefined
+  val: number | null | undefined,
+  minAllowed: number = MIN_PENALTY
 ): { valid: boolean; error?: string } {
   if (val === undefined || val === null) {
     return { valid: true };
@@ -394,10 +775,10 @@ export function validateMaxPenaltyConfig(
   if (!hasMaxTwoDecimals(val)) {
     return { valid: false, error: 'El límite máximo de penalización no puede tener más de dos decimales.' };
   }
-  if (val > 0 && val < MIN_PENALTY) {
+  if (val > 0 && minAllowed > 0 && val < minAllowed) {
     return {
       valid: false,
-      error: `El límite máximo de penalización debe ser 0.00 (deshabilitado) o al menos ${MIN_PENALTY.toFixed(2)} (penalización mínima).`,
+      error: `El límite máximo de penalización debe ser 0.00 (deshabilitado) o al menos ${minAllowed.toFixed(2)} (penalización mínima).`,
     };
   }
   return { valid: true };
@@ -406,7 +787,7 @@ export function validateMaxPenaltyConfig(
 /**
  * Obtiene el valor máximo de penalización efectivo respetando la jerarquía:
  * Modalidad -> Categoría -> Competencia -> valor por defecto documentado (3.00).
- * Los valores válidos son 0.00 (deshabilitado) o >= 0.30 con máximo 2 decimales.
+ * Los valores válidos son >= 0.00 con máximo 2 decimales.
  */
 export function getEffectiveMaxPenalty(
   stateOrCompetition?: { maxPenalty?: number | null; competition?: { maxPenalty?: number | null } } | null,
@@ -417,8 +798,7 @@ export function getEffectiveMaxPenalty(
     modality?.maxPenalty !== undefined &&
     modality.maxPenalty !== null &&
     Number.isFinite(modality.maxPenalty) &&
-    modality.maxPenalty >= 0 &&
-    (modality.maxPenalty === 0 || modality.maxPenalty >= MIN_PENALTY)
+    modality.maxPenalty >= 0
   ) {
     return Math.round(modality.maxPenalty * 100) / 100;
   }
@@ -426,8 +806,7 @@ export function getEffectiveMaxPenalty(
     category?.maxPenalty !== undefined &&
     category.maxPenalty !== null &&
     Number.isFinite(category.maxPenalty) &&
-    category.maxPenalty >= 0 &&
-    (category.maxPenalty === 0 || category.maxPenalty >= MIN_PENALTY)
+    category.maxPenalty >= 0
   ) {
     return Math.round(category.maxPenalty * 100) / 100;
   }
@@ -435,8 +814,7 @@ export function getEffectiveMaxPenalty(
     stateOrCompetition?.competition?.maxPenalty !== undefined &&
     stateOrCompetition.competition.maxPenalty !== null &&
     Number.isFinite(stateOrCompetition.competition.maxPenalty) &&
-    stateOrCompetition.competition.maxPenalty >= 0 &&
-    (stateOrCompetition.competition.maxPenalty === 0 || stateOrCompetition.competition.maxPenalty >= MIN_PENALTY)
+    stateOrCompetition.competition.maxPenalty >= 0
   ) {
     return Math.round(stateOrCompetition.competition.maxPenalty * 100) / 100;
   }
@@ -444,8 +822,7 @@ export function getEffectiveMaxPenalty(
     stateOrCompetition?.maxPenalty !== undefined &&
     stateOrCompetition.maxPenalty !== null &&
     Number.isFinite(stateOrCompetition.maxPenalty) &&
-    stateOrCompetition.maxPenalty >= 0 &&
-    (stateOrCompetition.maxPenalty === 0 || stateOrCompetition.maxPenalty >= MIN_PENALTY)
+    stateOrCompetition.maxPenalty >= 0
   ) {
     return Math.round(stateOrCompetition.maxPenalty * 100) / 100;
   }
@@ -493,6 +870,75 @@ export interface DancerResult {
   isTied?: boolean;
   didNotShow?: boolean;     // Artista o Grupo no se presentó
 }
+
+export const INITIAL_PENALTY_DEFINITIONS: PenaltyDefinition[] = [
+  {
+    id: 'pen-def-time',
+    rulesetVersionId: DEFAULT_LEGACY_RULESET_VERSION_ID,
+    code: 'TIME_OVERFLOW',
+    name: 'Exceso de tiempo',
+    description: 'Supera el límite de tiempo de pista establecido',
+    deduction: 0.3,
+    isQuickAction: true,
+    displayOrder: 1,
+    active: true,
+  },
+  {
+    id: 'pen-def-fall-minor',
+    rulesetVersionId: DEFAULT_LEGACY_RULESET_VERSION_ID,
+    code: 'FALL_MINOR',
+    name: 'Caída Leve',
+    description: 'Pérdida de equilibrio con apoyo de manos o rodillas',
+    deduction: 0.5,
+    isQuickAction: true,
+    displayOrder: 2,
+    active: true,
+  },
+  {
+    id: 'pen-def-fall-major',
+    rulesetVersionId: DEFAULT_LEGACY_RULESET_VERSION_ID,
+    code: 'FALL_MAJOR',
+    name: 'Caída Grave',
+    description: 'Caída completa de uno o ambos bailarines',
+    deduction: 1.0,
+    isQuickAction: true,
+    displayOrder: 3,
+    active: true,
+  },
+  {
+    id: 'pen-def-costume',
+    rulesetVersionId: DEFAULT_LEGACY_RULESET_VERSION_ID,
+    code: 'COSTUME_FAIL',
+    name: 'Vestuario / Caída de accesorio',
+    description: 'Pérdida o desprendimiento de prendas o accesorios en tarima',
+    deduction: 1.5,
+    isQuickAction: true,
+    displayOrder: 4,
+    active: true,
+  },
+  {
+    id: 'pen-def-acro-unauth',
+    rulesetVersionId: DEFAULT_LEGACY_RULESET_VERSION_ID,
+    code: 'UNAUTHORIZED_ACRO',
+    name: 'Acrobacia No Permitida',
+    description: 'Ejecución de elemento acrobático prohibido en la modalidad',
+    deduction: 2.0,
+    isQuickAction: true,
+    displayOrder: 5,
+    active: true,
+  },
+  {
+    id: 'pen-def-conduct',
+    rulesetVersionId: DEFAULT_LEGACY_RULESET_VERSION_ID,
+    code: 'UNSPORTSMANLIKE',
+    name: 'Falta Disciplinaria',
+    description: 'Conducta antideportiva o desacato a la mesa técnica',
+    deduction: 3.0,
+    isQuickAction: true,
+    displayOrder: 6,
+    active: true,
+  },
+];
 
 export const INITIAL_CRITERIA: Criterion[] = [
   { id: 'crit-1', name: 'Técnica y Ejecución', order: 1, active: true },

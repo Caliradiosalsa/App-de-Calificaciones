@@ -1,0 +1,435 @@
+[
+  {
+    "antipattern": "side-tab",
+    "name": "Side-tab accent border",
+    "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "border-l-2"
+  },
+  {
+    "antipattern": "side-tab",
+    "name": "Side-tab accent border",
+    "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 155,
+    "snippet": "border-l-4"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 9,
+    "snippet": "text-slate-100 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 9,
+    "snippet": "text-slate-400 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 9,
+    "snippet": "text-slate-300 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 9,
+    "snippet": "text-slate-200 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 9,
+    "snippet": "text-slate-500 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 54,
+    "snippet": "text-slate-400 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 54,
+    "snippet": "text-slate-200 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 54,
+    "snippet": "text-slate-300 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 54,
+    "snippet": "text-slate-500 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-slate-300 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-slate-400 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-slate-600 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-slate-200 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-slate-500 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-slate-100 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 155,
+    "snippet": "text-slate-100 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 155,
+    "snippet": "text-slate-400 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 155,
+    "snippet": "text-slate-300 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 155,
+    "snippet": "text-slate-500 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 155,
+    "snippet": "text-slate-200 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 155,
+    "snippet": "text-slate-600 on bg-amber-400"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 9,
+    "snippet": "text-purple-300 on heading"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 9,
+    "snippet": "text-purple-400 on heading"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-purple-300 on heading"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-purple-400 on heading"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "text-purple-200 on heading"
+  },
+  {
+    "antipattern": "bounce-easing",
+    "name": "Bounce or elastic easing",
+    "description": "Bounce and elastic easing feel dated and tacky. Real objects decelerate smoothly — use exponential easing (ease-out-quart/quint/expo) instead.",
+    "severity": "advisory",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-0LFVLS8d.js",
+    "line": 58,
+    "snippet": "animate-bounce (Tailwind)",
+    "advisory": true
+  },
+  {
+    "antipattern": "side-tab",
+    "name": "Side-tab accent border",
+    "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "border-l-2"
+  },
+  {
+    "antipattern": "side-tab",
+    "name": "Side-tab accent border",
+    "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "border-l-4"
+  },
+  {
+    "antipattern": "side-tab",
+    "name": "Side-tab accent border",
+    "description": "Thick colored border on one side of a card — the most recognizable tell of AI-generated UIs. Use a subtler accent or remove it entirely.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "border-left-width:4px"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-slate-100 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-slate-200 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-slate-300 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-slate-400 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-slate-500 on bg-amber-400"
+  },
+  {
+    "antipattern": "gray-on-color",
+    "name": "Gray text on colored background",
+    "description": "Gray text looks washed out on colored backgrounds. Use a darker shade of the background color instead, or white/near-white for contrast.",
+    "severity": "warning",
+    "category": "quality",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-slate-600 on bg-amber-400"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-purple-200 on heading"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-purple-300 on heading"
+  },
+  {
+    "antipattern": "ai-color-palette",
+    "name": "AI color palette",
+    "description": "Purple/violet gradients and cyan-on-dark are the most recognizable tells of AI-generated UIs. A gradient in one of those hues is the tell on its own; flat neon ink on a dark ground is charged once a second tell hue joins it. Choose a distinctive, intentional palette.",
+    "severity": "warning",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "text-purple-400 on heading"
+  },
+  {
+    "antipattern": "bounce-easing",
+    "name": "Bounce or elastic easing",
+    "description": "Bounce and elastic easing feel dated and tacky. Real objects decelerate smoothly — use exponential easing (ease-out-quart/quint/expo) instead.",
+    "severity": "advisory",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "animate-bounce (Tailwind)",
+    "advisory": true
+  },
+  {
+    "antipattern": "bounce-easing",
+    "name": "Bounce or elastic easing",
+    "description": "Bounce and elastic easing feel dated and tacky. Real objects decelerate smoothly — use exponential easing (ease-out-quart/quint/expo) instead.",
+    "severity": "advisory",
+    "category": "slop",
+    "file": "/home/leonardo/Projects/App-de-Calificaciones/dist/assets/index-BJFvOEGg.css",
+    "line": 2,
+    "snippet": "animation: var(--animate-bounce)",
+    "advisory": true
+  }
+]

@@ -524,9 +524,12 @@ describe('Aislamiento de Jueces del Panel y Mínimo de Calificación Configurabl
         }),
       });
 
-      assert.equal(unassignedRes.status, 400);
+      // Contrato documentado en "PHASE 3 — STEP 3E.md:243" → "Juez ajeno al panel | 403".
+      // El 400 y el texto "no está asignado" eran la expectativa pre-Step 3E; la
+      // autorización sigue rechazando igual (solo cambian código y redacción).
+      assert.equal(unassignedRes.status, 403);
       const unassignedErr = await unassignedRes.json();
-      assert.match(unassignedErr.error, /no está asignado al panel/i);
+      assert.match(unassignedErr.error, /no pertenece al panel/i);
     });
   });
 

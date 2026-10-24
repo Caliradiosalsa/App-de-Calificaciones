@@ -70,6 +70,8 @@ import type {
   RoundSnapshot,
   ScoringScaleConfig,
   RoundJudgePanel,
+  QualificationRule,
+  QualificationRecord,
 } from './domain.ts';
 
 /** Identificador canónico del reglamento v1 sintetizado para compatibilidad legacy */
@@ -351,7 +353,7 @@ export interface ScoreReviewRequest {
 }
 
 export interface AppDatabaseState {
-  schemaVersion?: 1 | 2;
+  schemaVersion?: 1 | 2 | 3;
   competitions?: CompetitionProfile[];
   editions?: CompetitionEdition[];
   rulesets?: Ruleset[];
@@ -360,6 +362,18 @@ export interface AppDatabaseState {
   penaltyDefinitions?: PenaltyDefinition[];
   rounds?: Round[];
   roundSnapshots?: Record<string, RoundSnapshot>;
+  /**
+   * Cualificación congelada por ronda (Step 3F, D2/ADR-3F-002).
+   * Colección de nivel de RONDA: nunca dentro de `ScoreSubmission`.
+   */
+  qualifications?: Record<string, QualificationRecord>;
+  /**
+   * Historial append-only de cualificaciones congeladas por ronda (Step 3F).
+   * `qualifications` apunta al registro vigente; este conserva TODOS los
+   * anteriores, para que una cadena de reaperturas y republicaciones no destruya
+   * ninguna decisión de clasificación previa (AC-09).
+   */
+  qualificationHistory?: Record<string, QualificationRecord[]>;
   auditLog?: any[];
 
   competition?: CompetitionSettings;
@@ -583,10 +597,39 @@ export function getEffectivePenaltyDefinitions(
 }
 
 /**
+ * Construye la regla de corte de cualificación (Step 3F, D2/D3).
+ *
+ * - `qualifyingSlots` es el MÁXIMO de participantes que avanzan.
+ * - Una ronda sin `qualifyingSlots` configurado NO tiene cualificación: la regla
+ *   queda marcada como `configured: false` y no se inventa un avance.
+ * - El empate en la frontera expande a todos los empatados; no hay criterio
+ *   secundario (D3) y la deliberación humana sigue siendo autoritativa.
+ */
+export function buildQualificationRule(qualifyingSlots?: number): QualificationRule {
+  const configured =
+    typeof qualifyingSlots === 'number' &&
+    Number.isInteger(qualifyingSlots) &&
+    qualifyingSlots >= 0;
+  return {
+    mode: 'cut_line_tie_expansion',
+    configured,
+    maxQualifiers: configured ? (qualifyingSlots as number) : 0,
+    cutLineTie: 'all_tied_qualify',
+    absentPolicy: 'excluded_from_candidates',
+    version: 1,
+  };
+}
+
+/**
  * Captura un snapshot inmutable de configuración congelada para una ronda.
  * Realiza clonado profundo de escala de calificación, faltas reglamentarias,
  * rúbrica de criterios y panel de jueces asignado para garantizar total aislamiento
  * frente a mutaciones futuras del certamen o reglamento.
+ *
+ * Step 3F (D5): el congelado incluye además identidad de la ronda, `roundType`,
+ * `qualifyingSlots`, `additionalMedalists`, metadatos y la REGLA de corte de
+ * cualificación, de modo que el resultado histórico sea reproducible sin
+ * consultar configuración viva.
  */
 export function createRoundSnapshot(
   roundOrState: Round | AppDatabaseState,
@@ -649,9 +692,31 @@ export function createRoundSnapshot(
     judgePanel: round.judgePanel
       ? JSON.parse(JSON.stringify(round.judgePanel))
       : { roundId: round.id, assignedJudgeIds: [], quorum: { mode: 'minimum_count', minJudgeCount: 1 } },
+    /* Step 3F (D5): identidad y configuración de resultados congeladas. */
+    roundType: round.type,
+    roundName: round.name,
+    qualifyingSlots: round.qualifyingSlots,
+    additionalMedalists: resolveAdditionalMedalists(round, state),
+    metadata: JSON.parse(JSON.stringify(round.metadata || {})),
+    qualificationRule: buildQualificationRule(round.qualifyingSlots),
   };
 
   return snapshot;
+}
+
+/**
+ * Medallistas adicionales efectivos de la ronda (Step 3F, D5).
+ * Misma jerarquía que consume el motor canónico de resultados:
+ * modalidad → categoría → 0.
+ */
+export function resolveAdditionalMedalists(round: Round, state: AppDatabaseState): number {
+  const categories = state.categories || [];
+  for (const category of categories) {
+    const modality = (category.modalities || []).find((m) => m.id === round.modalityId);
+    if (!modality) continue;
+    return modality.additionalMedalists ?? category.additionalMedalists ?? 0;
+  }
+  return 0;
 }
 
 /**

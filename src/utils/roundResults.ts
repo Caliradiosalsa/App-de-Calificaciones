@@ -59,6 +59,14 @@ export interface CalculateRoundResultsInput {
   roundId?: string;
   /** Tipo de la ronda seleccionada; prevalece sobre la configuración legacy de modalidad. */
   roundType?: RoundType;
+  /**
+   * Medallistas adicionales CONGELADOS de la ronda (Step 3F, D5).
+   *
+   * Cuando la ronda tiene snapshot, el valor congelado es el que gobierna el
+   * alcance de podio y la detección de empates. Sin este dato se usa el valor
+   * vivo de modalidad/categoría (comportamiento previo).
+   */
+  additionalMedalists?: number;
   options?: {
     decimals?: number;
     applyTieResolution?: boolean;
@@ -153,7 +161,8 @@ export function calculateRoundResults(input: CalculateRoundResultsInput): RoundR
   const minScore = getEffectiveMinScore(competition, category, modality);
   const maxScore = getEffectiveMaxScore(competition, category, modality);
   const podiumLimit = 3;
-  const additionalMedalists = modality?.additionalMedalists ?? category?.additionalMedalists ?? 0;
+  const additionalMedalists =
+    input.additionalMedalists ?? modality?.additionalMedalists ?? category?.additionalMedalists ?? 0;
   const lastAwardedRank = podiumLimit + additionalMedalists;
 
   if (roundDancers.length === 0) {

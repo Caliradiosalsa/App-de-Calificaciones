@@ -766,6 +766,8 @@ export default function App() {
             scores={dbState.scores}
             users={dbState.users}
             competition={dbState.competition}
+            rounds={dbState.rounds || []}
+            currentUser={currentUser || undefined}
             onUpdateCategories={async (cats) => {
               try {
                 await api.updateCategories(cats);

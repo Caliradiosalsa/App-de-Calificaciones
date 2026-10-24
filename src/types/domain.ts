@@ -342,6 +342,107 @@ export interface RoundSnapshot {
   qualifyingSlots?: number;
   additionalMedalists?: number;
   metadata?: Record<string, unknown>;
+  /** Identidad congelada de la ronda (Step 3F, D5). */
+  roundType?: RoundType;
+  roundName?: string;
+  /**
+   * Regla de corte de cualificación congelada (Step 3F, D2/D3/D5).
+   * Reproduce siempre la misma clasificación histórica.
+   */
+  qualificationRule?: QualificationRule;
+}
+
+/**
+ * Regla de corte de cualificación congelada en el snapshot (Step 3F, D2/D3).
+ *
+ * - `maxQualifiers`: MÁXIMO de participantes que avanzan (`qualifyingSlots`).
+ * - `cutLineTie`: empate exactamente en la frontera → avanzan TODOS los empatados.
+ *   No existe criterio secundario: la deliberación humana sigue siendo autoritativa.
+ * - `absentPolicy`: un participante ausente nunca avanza y no consume cupo.
+ */
+export interface QualificationRule {
+  mode: 'cut_line_tie_expansion';
+  /** `true` cuando la ronda declara `qualifyingSlots` y la cualificación aplica. */
+  configured: boolean;
+  maxQualifiers: number;
+  cutLineTie: 'all_tied_qualify';
+  absentPolicy: 'excluded_from_candidates';
+  /** Versión de la regla, para reproducibilidad histórica. */
+  version: 1;
+}
+
+/**
+ * Entrada del historial de publicaciones de una ronda (Step 3F, D6).
+ *
+ * Una reapertura NO borra `closedAt`/`publishedAt`: los traslada a este bloque
+ * append-only, de modo que la publicación anterior siempre es reconstruible.
+ */
+export interface PublicationHistoryEntry {
+  previousPublishedAt?: string;
+  previousPublishedByUserId?: string;
+  previousClosedAt?: string;
+  previousClosedByUserId?: string;
+  supersededAt: string;
+  supersededByUserId: string;
+  reason?: string;
+  /** Cualificación congelada que regía la publicación superada. */
+  qualificationRef?: {
+    computedAt: string;
+    qualifiedCount: number;
+    sourceSnapshotRef?: string;
+  };
+}
+
+/**
+ * Asignación de cualificación de un participante (Step 3F, D2).
+ * Es un resultado DERIVADO por el servidor: nunca un campo editable por el cliente.
+ */
+export interface QualificationAssignment {
+  dancerId: string;
+  participantName: string;
+  rank: number;
+  isQualified: boolean;
+  didNotShow?: boolean;
+  finalNetScore?: number;
+  judgeCount?: number;
+}
+
+/**
+ * Registro congelado de la cualificación de una ronda (Step 3F, D2/ADR-3F-002).
+ *
+ * Vive a nivel de RONDA (`qualifications[roundId]`), nunca dentro de
+ * `ScoreSubmission`: las notas son del juez y una escritura de juez no puede
+ * mutar la clasificación.
+ */
+export interface QualificationRecord {
+  roundId: string;
+  computedAt: string;
+  computedByUserId?: string;
+  /** Versión global del estado al congelar el registro (trazabilidad). */
+  resultVersionRef: number;
+  /** Snapshot del que se derivó la clasificación. */
+  sourceSnapshotRef?: string;
+  sourceSnapshotCapturedAt?: string;
+  qualifyingSlotsAplicado: number;
+  qualifiedCount: number;
+  /** `true` cuando el corte cayó dentro de un empate y ambos avanzan (D3). */
+  tieAtCut: boolean;
+  rule: QualificationRule;
+  assignments: QualificationAssignment[];
+  /**
+   * Registro anterior superado por este (republicación tras reapertura).
+   *
+   * Conserva la clasificación anterior COMPLETA: tras reabrir y republicar, quién
+   * había clasificado en la publicación anterior debe seguir siendo recuperable.
+   */
+  supersedes?: {
+    computedAt: string;
+    computedByUserId?: string;
+    qualifiedCount: number;
+    tieAtCut: boolean;
+    sourceSnapshotRef?: string;
+    assignments: QualificationAssignment[];
+  };
 }
 
 /**
@@ -367,6 +468,18 @@ export interface Round {
   legacyRoundKey?: string;
   /** Cantidad de cupos de clasificación a la siguiente ronda (si aplica) */
   qualifyingSlots?: number;
+  /**
+   * Token de concurrencia optimista de la ronda (Step 3F, D7).
+   * Se incrementa en toda mutación de la ronda. `expectedVersion` obsoleto → 409.
+   */
+  version?: number;
+  /** Metadatos administrativos de la ronda; se congelan en el snapshot al abrir. */
+  metadata?: Record<string, unknown>;
+  /**
+   * Historial append-only de publicaciones superadas por reapertura (Step 3F, D6).
+   * Nunca se borran `closedAt`/`publishedAt`: se trasladan aquí.
+   */
+  publicationHistory?: PublicationHistoryEntry[];
   scheduledStartTime?: string;
   actualStartTime?: string;
   /** Indica si el panel de jueces ha sido congelado/bloqueado explícitamente o por inicio de calificación */
@@ -767,6 +880,15 @@ export type AuditActionType =
   | 'debate_alert_dismissed'
   | 'round_status_changed'
   | 'round_published'
+  /** STEP 3F: ciclo de vida de siete estados,Snapshot, concurrencia y cualificación */
+  | 'round_opened'
+  | 'round_deliberation_entered'
+  | 'round_deliberation_exited'
+  | 'round_deliberation_overridden'
+  | 'qualification_calculated'
+  | 'qualification_resolved'
+  | 'score_deleted'
+  | 'version_conflict'
   | 'rubric_locked'
   /** Eventos de gestión de configuración de certámenes (Paso 3B) */
   | 'competition_created'
@@ -1077,6 +1199,8 @@ export interface CreateRoundPayload {
   rulesetVersionId?: string;
   rubricVersionId?: string;
   qualifyingSlots?: number;
+  /** Metadatos administrativos de la ronda; se congelan al abrir. */
+  metadata?: Record<string, unknown>;
   judgePanel?: Partial<RoundJudgePanel>;
 }
 
@@ -1086,6 +1210,8 @@ export interface UpdateRoundPayload {
   qualifyingSlots?: number;
   scheduledStartTime?: string;
   actualStartTime?: string;
+  /** Metadatos administrativos; editables solo antes de OPEN (inmutables tras abrir). */
+  metadata?: Record<string, unknown>;
 }
 
 export interface UpdateJudgePanelPayload {

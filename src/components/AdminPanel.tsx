@@ -30,8 +30,11 @@ import {
   FileSpreadsheet,
   ShieldAlert,
   Download,
+  Flag,
 } from 'lucide-react';
 import { PenaltyAuditLog } from './PenaltyAuditLog';
+import { RoundAdminPanel } from './RoundAdminPanel';
+import type { Round } from '../types/domain';
 
 interface AdminPanelProps {
   categories: Category[];
@@ -40,6 +43,10 @@ interface AdminPanelProps {
   scores?: ScoreSubmission[];
   users?: User[];
   competition?: CompetitionSettings;
+  /** Rondas canónicas (Step 3F): administración del ciclo de vida. */
+  rounds?: Round[];
+  /** Usuario en sesión: decide qué acciones administrativas se habilitan. */
+  currentUser?: User;
   onUpdateCategories: (categories: Category[]) => Promise<void>;
   onUpdateCriteria: (criteria: Criterion[]) => Promise<void>;
   onAddOrUpdateDancer: (dancer: Dancer) => Promise<void>;
@@ -57,6 +64,8 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   scores = [],
   users = [],
   competition,
+  rounds = [],
+  currentUser,
   onUpdateCategories,
   onUpdateCriteria,
   onAddOrUpdateDancer,
@@ -66,7 +75,7 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
   onUpdateCompetition,
   onSetOfficialAbsence,
 }) => {
-  const [activeTab, setActiveTab] = useState<'categories' | 'criteria' | 'dancers' | 'penalties' | 'competition'>('categories');
+  const [activeTab, setActiveTab] = useState<'categories' | 'criteria' | 'dancers' | 'rounds' | 'penalties' | 'competition'>('categories');
 
   // Category & Modality editing state
   const [editingCatId, setEditingCatId] = useState<string | null>(null);
@@ -438,6 +447,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
         >
           <Users className="w-4 h-4" />
           <span>Participantes ({dancers.length})</span>
+        </button>
+
+        <button
+          onClick={() => setActiveTab('rounds')}
+          className={`px-4 py-2 rounded-xl text-xs font-bold transition flex items-center gap-1.5 whitespace-nowrap ${
+            activeTab === 'rounds'
+              ? 'bg-amber-400 text-slate-950 shadow-sm'
+              : 'bg-slate-900 text-slate-400 hover:text-white'
+          }`}
+        >
+          <Flag className="w-4 h-4" />
+          <span>Rondas ({rounds.length})</span>
         </button>
 
         <button
@@ -1137,6 +1158,18 @@ export const AdminPanel: React.FC<AdminPanelProps> = ({
             </table>
           </div>
         </div>
+      )}
+
+      {/* Tab: Rondas (Step 3F) */}
+      {activeTab === 'rounds' && (
+        <RoundAdminPanel
+          categories={categories}
+          users={users}
+          currentUser={
+            currentUser || ({ id: 'unknown', username: 'unknown', name: 'Sesión', role: 'admin' } as User)
+          }
+          rounds={rounds}
+        />
       )}
 
       {/* Tab: Penalties Audit Log */}

@@ -43,6 +43,34 @@ Trabajo secuencial: cierra la etapa actual y revisa sus resultados antes de inic
 - Guardar historial de cambios y quién confirmó resultados.
 - **Salida:** tablas de casos de cálculo, empate, ausencia, falta de evaluación y cambios auditables.
 
+### Cierre formal de la etapa: Step 3F (Round Administration, Lifecycle & Qualification)
+
+**STATUS:** READY / CLOSED
+**Implementation:** CLOSED
+**Verification:** PASS
+**Alcance:** administración de rondas · ciclo de vida de 7 estados · congelado ampliado del snapshot ·
+cualificación servidor-autoritativa (con empate en la línea de corte) · gobernanza de mutación por
+estado · concurrencia optimista por ronda (`Round.version` + `expectedVersion`) · finalidad de notas
+(cierre y reapertura con historial) · `schemaVersion 3` + migración V2→V3 · auditoría · UI de rondas
+**D1–D11:** implementados sin reinterpretación · **AC-01…AC-20:** PASS
+**Gates §26:** A (visibilidad de la configuración) · B (ausentes nunca califican ni consumen cupo) ·
+C (republicación no recalcula en silencio) · D (el servidor nunca acepta una versión obsoleta)
+
+```text
+npm test 848/848 · test:all 849/849 · test:browser 1/1 · lint PASS · build PASS
+Step3E regression 52/52 · failures: 0 · cancelled: 0 · skipped: 0
+Pruebas nuevas de 3F: 180 (25 archivos) · server_db.json MD5 intacto
+Informe: docs/PHASE 3 — STEP 3F — IMPLEMENTATION REPORT.md
+```
+
+**Deuda no bloqueante registrada:** `expectedVersion` sigue siendo opcional en la API (un cliente
+REST que lo omite conserva el LWW previo); no hay UI de creación de rondas (se opera por REST);
+la migración SQLite sobre datos reales sigue sin ejecutarse (DEFERRED-3F-05).
+
+**Puerta humana:** este cierre **no** autoriza Step 3G. Cualquier fase posterior requiere
+**autorización humana explícita**. Si se detecta un defecto funcional, se reporta como
+`CLOSURE BLOCKER` y el estado vuelve a `NOT READY`.
+
 ### Cierre formal de la etapa: Step 3E (Judge Panel & Quorum Enforcement)
 
 **STATUS:** READY / CLOSED

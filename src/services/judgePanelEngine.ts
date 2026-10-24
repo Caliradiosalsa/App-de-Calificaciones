@@ -29,11 +29,18 @@ import type {
   EmergencyQuorumOverridePayload,
   AuditActionType,
   DomainUserRole,
+  QualificationRecord,
 } from '../types/domain.ts';
-import type { AppDatabaseState } from '../types/scoring.ts';
+import type { AppDatabaseState, ScoreSubmission } from '../types/scoring.ts';
 import { createRoundSnapshot } from '../types/scoring.ts';
 import { evaluateRoundQuorum, QuorumEvaluationResult } from '../utils/scoringCalculations.ts';
-import { isScoreInRound } from './roundScope.ts';
+import { calculateRoundResults, RoundResultsSummary } from '../utils/roundResults.ts';
+import { isScoreInRound, isLegacyDefaultRound } from './roundScope.ts';
+import {
+  buildQualificationRecord,
+  computeQualification,
+  resolveQualifyingSlots,
+} from './qualificationEngine.ts';
 
 function generateId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -71,6 +78,64 @@ export class QuorumNotSatisfiedError extends JudgePanelDomainError {
     super(message, 409);
     this.name = 'QuorumNotSatisfiedError';
   }
+}
+
+/**
+ * La ronda tiene un empate que exige deliberación humana antes de cerrarse
+ * (Step 3F, D10/ADR-3F-010).
+ *
+ * El sistema NO resuelve el empate: bloquea el cierre y deja la ronda en
+ * `deliberating` hasta que exista una resolución humana registrada.
+ */
+export class RoundDeliberationRequiredError extends JudgePanelDomainError {
+  constructor(
+    message: string,
+    public details: { roundId: string; roundName: string; hasDebateTies: boolean }
+  ) {
+    super(message, 409);
+    this.name = 'RoundDeliberationRequiredError';
+  }
+}
+
+/**
+ * Conflicto de concurrencia optimista de ronda (Step 3F, D7).
+ *
+ * El servidor NUNCA acepta un `expectedVersion` obsoleto: devuelve 409 con la
+ * versión vigente y el intento, para que el cliente decida (nunca
+ * last-write-wins silencioso). Un cliente que omite el token conserva el
+ * comportamiento previo (LWW) por compatibilidad con clientes REST existentes.
+ */
+export class RoundVersionConflictError extends JudgePanelDomainError {  constructor(
+    message: string,
+    public conflict: {
+      scope: 'round_version';
+      roundId: string;
+      expectedVersion: number;
+      currentVersion: number;
+      currentRound?: Round;
+      attemptedPatch?: unknown;
+    }
+  ) {
+    super(message, 409);
+    this.name = 'RoundVersionConflictError';
+  }
+}
+
+/**
+ * Estados en los que la configuración que afecta los resultados oficiales
+ * (orden de exposición, cupos de clasificación, metadatos) sigue siendo editable.
+ * A partir de OPEN la configuración queda CONGELADA (Step 3F, D6/ADR-3F-006).
+ */
+const CONFIG_EDITABLE_STATUSES: RoundStatus[] = ['draft', 'ready'];
+
+/** Opciones comunes de las mutaciones de ronda (Step 3F, D7). */
+export interface RoundMutationOptions {  /**
+   * Token de concurrencia esperado. Si viaja y no coincide con la versión vigente
+   * de la ronda, la mutación se rechaza con 409 `round_version`.
+   */
+  expectedVersion?: number;
+  /** Payload intentado, para reconstruir el conflicto en el 409. */
+  attemptedPatch?: unknown;
 }
 
 // ============================================================================
@@ -113,6 +178,92 @@ function bumpVersion(state: AppDatabaseState): void {
   if (typeof (state as any).version === 'number') {
     (state as any).version += 1;
   }
+}
+
+/**
+ * Incrementa el token de concurrencia de la ronda (Step 3F, D7).
+ * Es un contador POR RONDA: el `version` global del estado cambia por
+ * mutaciones ajenas y no sirve como token de concurrencia.
+ */
+export function bumpRoundVersion(round: Round): number {
+  const next = (typeof round.version === 'number' ? round.version : 0) + 1;
+  round.version = next;
+  return next;
+}
+
+/**
+ * Verifica el token de concurrencia esperado de una mutación de ronda.
+ *
+ * - Sin token: se conserva el comportamiento previo (LWW) por compatibilidad.
+ * - Con token obsoleto: 409 `round_version` + auditoría `version_conflict`.
+ */
+export function assertRoundVersion(
+  round: Round,
+  options: RoundMutationOptions | undefined,
+  state: AppDatabaseState,
+  actor: ActorContext
+): void {
+  const expected = options?.expectedVersion;
+  if (expected === undefined || expected === null) {
+    return;
+  }
+  const current = typeof round.version === 'number' ? round.version : 0;
+  if (expected === current) {
+    return;
+  }
+
+  appendAudit(
+    state,
+    actor,
+    'version_conflict',
+    `Mutación rechazada por conflicto de versión en la ronda "${round.name}" (esperada ${expected}, vigente ${current}).`,
+    {
+      roundId: round.id,
+      previousValue: { expectedVersion: expected },
+      newValue: { currentVersion: current, attemptedPatch: options?.attemptedPatch },
+    }
+  );
+
+  throw new RoundVersionConflictError(
+    `Conflicto de concurrencia: la ronda "${round.name}" cambió (versión ${current}, se esperaba ${expected}).`,
+    {
+      scope: 'round_version',
+      roundId: round.id,
+      expectedVersion: expected,
+      currentVersion: current,
+      currentRound: round,
+      attemptedPatch: options?.attemptedPatch,
+    }
+  );
+}
+
+/**
+ * Transición de estado de ronda con auditoría `round_status_changed`
+ * (Step 3F, D10). El estado es autoridad del servidor: el cliente solo lo pide.
+ */
+export function setRoundStatus(
+  round: Round,
+  nextStatus: RoundStatus,
+  state: AppDatabaseState,
+  actor: ActorContext,
+  details?: string
+): void {
+  const previousStatus = round.status;
+  if (previousStatus === nextStatus) return;
+  round.status = nextStatus;
+  bumpRoundVersion(round);
+  appendAudit(
+    state,
+    actor,
+    'round_status_changed',
+    details ||
+      `Ronda "${round.name}" cambió de estado "${previousStatus}" a "${nextStatus}".`,
+    {
+      roundId: round.id,
+      previousValue: { status: previousStatus },
+      newValue: { status: nextStatus },
+    }
+  );
 }
 
 // ============================================================================
@@ -590,6 +741,20 @@ export function createRound(
     state
   );
 
+  /*
+   * Los cupos de clasificación se validan al crear la ronda, no solo al declararla
+   * lista: un valor inválido (negativo o no entero) desactivaría la cualificación
+   * en silencio al construir la regla congelada.
+   */
+  if (
+    payload.qualifyingSlots !== undefined &&
+    (!Number.isInteger(payload.qualifyingSlots) || payload.qualifyingSlots < 0)
+  ) {
+    throw new JudgePanelDomainError(
+      'Los cupos de clasificación deben ser un número entero mayor o igual a 0.'
+    );
+  }
+
   const newRound: Round = {
     id: roundId,
     categoryId,
@@ -601,6 +766,9 @@ export function createRound(
     rulesetVersionId: payload.rulesetVersionId || modality.rulesetVersionId || 'ruleset-legacy-v1',
     rubricVersionId: payload.rubricVersionId,
     qualifyingSlots: payload.qualifyingSlots,
+    /** Token de concurrencia de la ronda (Step 3F, D7). */
+    version: 0,
+    metadata: payload.metadata ? JSON.parse(JSON.stringify(payload.metadata)) : undefined,
     isPanelLocked: false,
     judgePanel: {
       roundId,
@@ -622,13 +790,22 @@ export function createRound(
 }
 
 /**
- * Actualiza los metadatos de una ronda existente (nombre, sequenceOrder, qualifyingSlots).
+ * Actualiza los metadatos de una ronda existente respetando la matriz de
+ * mutabilidad por estado (Step 3F, D6/ADR-3F-006).
+ *
+ * | Campo                  | DRAFT | READY | OPEN | SCORING | DELIBERATING | CLOSED | PUBLISHED |
+ * |------------------------|-------|-------|------|---------|---------------|--------|-----------|
+ * | name / horarios        |  ✏️    |  ✏️    |  ✏️  |   ✏️     |      ✏️       |   🔒   |    🔒      |
+ * | sequenceOrder          |  ✏️    |  ✏️    |  🔒  |   🔒     |      🔒       |   🔒   |    🔒      |
+ * | qualifyingSlots        |  ✏️    |  ✏️    |  🔒  |   🔒     |      🔒       |   🔒   |    🔒      |
+ * | metadata               |  ✏️    |  ✏️    |  🔒  |   🔒     |      🔒       |   🔒   |    🔒      |
  */
 export function updateRound(
   roundId: string,
   payload: UpdateRoundPayload,
   state: AppDatabaseState,
-  actor: ActorContext
+  actor: ActorContext,
+  options?: RoundMutationOptions
 ): Round {
   const round = getRoundById(roundId, state);
   if (!round) {
@@ -639,16 +816,63 @@ export function updateRound(
     throw new JudgePanelImmutabilityError(`No se puede modificar una ronda en estado "${round.status}".`);
   }
 
+  assertRoundVersion(round, options, state, actor);
+
   const previousValue = JSON.parse(JSON.stringify(round));
+
+  /*
+   * `qualifyingSlots` decide quién avanza → afecta los resultados oficiales → es
+   * INMUTABLE desde OPEN (ADR-3F-006). `sequenceOrder` altera el orden de
+   * exposición de los resultados → también inmutable desde OPEN. `name` y los
+   * horarios no alteran la matemática: siguen editables hasta CLOSED.
+   */
+  const configLocked = !CONFIG_EDITABLE_STATUSES.includes(round.status);
+
+  if (payload.sequenceOrder !== undefined) {
+    if (configLocked) {
+      throw new JudgePanelImmutabilityError(
+        `No se puede modificar el orden de la ronda "${round.name}" porque se encuentra en estado "${round.status}". El orden de exposición se congela al abrir la ronda.`
+      );
+    }
+    round.sequenceOrder = payload.sequenceOrder;
+  }
+
+  if (payload.qualifyingSlots !== undefined) {
+    if (configLocked) {
+      throw new JudgePanelImmutabilityError(
+        `No se puede modificar los cupos de clasificación de la ronda "${round.name}" porque se encuentra en estado "${round.status}". Los cupos se congelan al abrir la ronda.`
+      );
+    }
+    if (
+      typeof payload.qualifyingSlots !== 'number' ||
+      !Number.isInteger(payload.qualifyingSlots) ||
+      payload.qualifyingSlots < 0
+    ) {
+      throw new JudgePanelDomainError(
+        'Los cupos de clasificación deben ser un número entero mayor o igual a 0.'
+      );
+    }
+    round.qualifyingSlots = payload.qualifyingSlots;
+  }
+
+  if (payload.metadata !== undefined) {
+    if (configLocked) {
+      throw new JudgePanelImmutabilityError(
+        `No se pueden modificar los metadatos de la ronda "${round.name}" porque se encuentra en estado "${round.status}".`
+      );
+    }
+    if (
+      !payload.metadata ||
+      typeof payload.metadata !== 'object' ||
+      Array.isArray(payload.metadata)
+    ) {
+      throw new JudgePanelDomainError('Los metadatos de la ronda deben ser un objeto plano.');
+    }
+    round.metadata = JSON.parse(JSON.stringify(payload.metadata));
+  }
 
   if (payload.name !== undefined && payload.name.trim()) {
     round.name = payload.name.trim();
-  }
-  if (payload.sequenceOrder !== undefined) {
-    round.sequenceOrder = payload.sequenceOrder;
-  }
-  if (payload.qualifyingSlots !== undefined) {
-    round.qualifyingSlots = payload.qualifyingSlots;
   }
   if (payload.scheduledStartTime !== undefined) {
     round.scheduledStartTime = payload.scheduledStartTime;
@@ -657,6 +881,7 @@ export function updateRound(
     round.actualStartTime = payload.actualStartTime;
   }
 
+  bumpRoundVersion(round);
   bumpVersion(state);
   appendAudit(state, actor, 'round_updated', `Ronda "${round.name}" actualizada.`, {
     roundId: round.id,
@@ -673,7 +898,8 @@ export function updateRound(
 export function deleteRound(
   roundId: string,
   state: AppDatabaseState,
-  actor: ActorContext
+  actor: ActorContext,
+  options?: RoundMutationOptions
 ): { deletedId: string } {
   const roundIndex = (state.rounds || []).findIndex((r) => r.id === roundId);
   if (roundIndex < 0) {
@@ -681,11 +907,13 @@ export function deleteRound(
   }
 
   const round = state.rounds![roundIndex];
-  if (round.status !== 'draft') {
+  if (round.status !== 'draft' && round.status !== 'ready') {
     throw new JudgePanelImmutabilityError(
-      `No se puede eliminar la ronda "${round.name}" porque se encuentra en estado "${round.status}". Solo se pueden eliminar rondas en estado "draft".`
+      `No se puede eliminar la ronda "${round.name}" porque se encuentra en estado "${round.status}". Solo se pueden eliminar rondas en estado "draft" o "ready".`
     );
   }
+
+  assertRoundVersion(round, options, state, actor);
 
   if (round.snapshot || (state.roundSnapshots && state.roundSnapshots[round.id])) {
     throw new JudgePanelImmutabilityError(
@@ -719,7 +947,8 @@ export function updateJudgePanel(
   roundId: string,
   payload: UpdateJudgePanelPayload,
   state: AppDatabaseState,
-  actor: ActorContext
+  actor: ActorContext,
+  options?: RoundMutationOptions
 ): RoundJudgePanel {
   const round = getRoundById(roundId, state);
   if (!round) {
@@ -732,6 +961,8 @@ export function updateJudgePanel(
       lockCheck.reason || 'El panel de jurados es inmutable y no puede modificarse.'
     );
   }
+
+  assertRoundVersion(round, options, state, actor);
 
   const previousPanel = JSON.parse(JSON.stringify(round.judgePanel));
   const validation = validateJudgePanelPayload(payload, state);
@@ -764,6 +995,7 @@ export function updateJudgePanel(
     round.judgePanel.quorum = payload.quorum;
   }
 
+  bumpRoundVersion(round);
   bumpVersion(state);
   appendAudit(
     state,
@@ -782,18 +1014,32 @@ export function updateJudgePanel(
 
 /**
  * Bloquea explícitamente el panel de jurados antes de iniciar la ronda.
+ *
+ * Step 3F (ADR-3F-006): el bloqueo solo es legal mientras la ronda NO se ha
+ * abierto. Antes no tenía guard y podía dejar una ronda publicada con el panel
+ * "cambiado" sin historia.
  */
 export function lockJudgePanel(
   roundId: string,
   state: AppDatabaseState,
-  actor: ActorContext
+  actor: ActorContext,
+  options?: RoundMutationOptions
 ): RoundJudgePanel {
   const round = getRoundById(roundId, state);
   if (!round) {
     throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
   }
 
+  if (!CONFIG_EDITABLE_STATUSES.includes(round.status)) {
+    throw new JudgePanelImmutabilityError(
+      `No se puede bloquear el panel de jurados de la ronda "${round.name}" porque se encuentra en estado "${round.status}". El panel se congela automáticamente al abrir la ronda.`
+    );
+  }
+
+  assertRoundVersion(round, options, state, actor);
+
   round.isPanelLocked = true;
+  bumpRoundVersion(round);
   bumpVersion(state);
   appendAudit(
     state,
@@ -813,7 +1059,8 @@ export function updateQuorumRequirement(
   roundId: string,
   payload: UpdateQuorumPayload,
   state: AppDatabaseState,
-  actor: ActorContext
+  actor: ActorContext,
+  options?: RoundMutationOptions
 ): QuorumRequirement {
   const round = getRoundById(roundId, state);
   if (!round) {
@@ -827,10 +1074,13 @@ export function updateQuorumRequirement(
     );
   }
 
+  assertRoundVersion(round, options, state, actor);
+
   validateQuorumRequirement(payload.quorum, round.judgePanel.assignedJudgeIds.length);
   const previousQuorum = JSON.parse(JSON.stringify(round.judgePanel.quorum));
   round.judgePanel.quorum = payload.quorum;
 
+  bumpRoundVersion(round);
   bumpVersion(state);
   appendAudit(
     state,
@@ -856,7 +1106,8 @@ export function updateQuorumRequirement(
 export function openRound(
   roundId: string,
   state: AppDatabaseState,
-  actor: ActorContext
+  actor: ActorContext,
+  options?: RoundMutationOptions
 ): { round: Round; snapshot: RoundSnapshot } {
   const round = getRoundById(roundId, state);
   if (!round) {
@@ -866,6 +1117,19 @@ export function openRound(
   if (round.status === 'closed' || round.status === 'published') {
     throw new JudgePanelImmutabilityError(`La ronda ya se encuentra en estado "${round.status}".`);
   }
+
+  /*
+   * Una ronda puede abrirse desde DRAFT (camino directo, permitido también para las
+   * rondas legacy que C6 prohíbe auto-promover en carga) o desde READY, que es el
+   * camino recomendado: READY declara que la configuración pasó la validación.
+   */
+  if (round.status !== 'draft' && round.status !== 'ready' && round.status !== 'open') {
+    throw new JudgePanelImmutabilityError(
+      `No se puede abrir una ronda en estado "${round.status}".`
+    );
+  }
+
+  assertRoundVersion(round, options, state, actor);
 
   /*
    * Abrir no es idempotente: captura el snapshot histórico. Un segundo POST (doble
@@ -879,9 +1143,42 @@ export function openRound(
     );
   }
 
-  // Validar que el panel tenga al menos un juez asignado y quórum configurado
+  /*
+   * C2 (compatibility): la ronda sintética legacy puede nacer con panel vacío porque
+   * su autoridad cae al panel de la modalidad. Para que esa ronda sea ABIERTE
+   * (y por tanto publicable) se adopta el panel de la modalidad en el momento de
+   * abrir, que es justo lo que quedaría congelado en el snapshot. Sin esta
+   * adopción, marcar la ronda como lista la dejaba en un limbo: ni calificable ni
+   * abrible.
+   */
   if (!round.judgePanel || !Array.isArray(round.judgePanel.assignedJudgeIds) || round.judgePanel.assignedJudgeIds.length === 0) {
-    throw new JudgePanelDomainError('No se puede abrir una ronda sin al menos un juez formalmente asignado.');
+    const isLegacy = isLegacyDefaultRound(round, state.rounds);
+    const categories = state.categories || [];
+    let modalityPanel: string[] = [];
+    for (const category of categories) {
+      const modality = (category.modalities || []).find((m: any) => m.id === round.modalityId);
+      if (modality && Array.isArray(modality.assignedJudgeIds)) {
+        modalityPanel = [...modality.assignedJudgeIds];
+        break;
+      }
+    }
+    if (!isLegacy || modalityPanel.length === 0) {
+      throw new JudgePanelDomainError('No se puede abrir una ronda sin al menos un juez formalmente asignado.');
+    }
+    const validation = validateJudgePanelPayload({ assignedJudgeIds: modalityPanel }, state);
+    round.judgePanel = {
+      ...round.judgePanel,
+      assignedJudgeIds: validation.deduplicatedJudges,
+    };
+    if (round.judgePanel.quorum.mode === 'minimum_count') {
+      round.judgePanel.quorum = {
+        mode: 'minimum_count',
+        minJudgeCount: Math.min(
+          round.judgePanel.quorum.minJudgeCount,
+          validation.deduplicatedJudges.length
+        ),
+      };
+    }
   }
 
   /*
@@ -891,7 +1188,7 @@ export function openRound(
   validateQuorumRequirement(round.judgePanel.quorum, round.judgePanel.assignedJudgeIds.length);
 
   round.isPanelLocked = true;
-  round.status = 'open';
+  const previousStatus = round.status;
   round.actualStartTime = round.actualStartTime || new Date().toISOString();
 
   // Capturar snapshot inmutable profundo
@@ -903,16 +1200,455 @@ export function openRound(
   }
   state.roundSnapshots[round.id] = snapshot;
 
+  /* La transición emite `round_status_changed` con el estado anterior y el nuevo. */
+  setRoundStatus(
+    round,
+    'open',
+    state,
+    actor,
+    `Ronda "${round.name}" cambió de estado "${previousStatus}" a "open".`
+  );
   bumpVersion(state);
   appendAudit(
     state,
     actor,
+    'round_opened',
+    `Ronda "${round.name}" abierta formalmente. Panel de ${round.judgePanel.assignedJudgeIds.length} jueces y configuración de resultados congelados en snapshot inmutable.`,
+    {
+      roundId: round.id,
+      previousValue: { status: previousStatus },
+      newValue: { status: 'open', snapshotCapturedAt: snapshot.capturedAt },
+    }
+  );
+  appendAudit(
+    state,
+    actor,
     'judge_panel_locked',
-    `Ronda "${round.name}" abierta formalmente. Panel de ${round.judgePanel.assignedJudgeIds.length} jueces congelado en snapshot inmutable.`,
-    { roundId: round.id, newValue: snapshot }
+    `Panel de jurados congelado al abrir la ronda "${round.name}".`,
+    { roundId: round.id, newValue: snapshot.judgePanel }
   );
 
   return { round, snapshot };
+}
+
+/**
+ * Resuelve la categoría y la modalidad propietaria de una ronda.
+ */
+function resolveRoundCategoryAndModality(
+  round: Round,
+  state: AppDatabaseState
+): { category?: any; modality?: any } {
+  const categories = state.categories || [];
+  for (const category of categories) {
+    const modality = (category.modalities || []).find((m: any) => m.id === round.modalityId);
+    if (modality) {
+      return { category, modality };
+    }
+  }
+  return {};
+}
+
+/**
+ * Calcula los resultados CANÓNICOS de una ronda usando la configuración congelada.
+ *
+ * Es el mismo camino que consume la resolución de empate (Step 3E): el panel
+ * congelado del snapshot manda y las notas se filtran por ronda. No reimplementa
+ * el ranking: `calculateRoundResults()` sigue siendo la única autoridad (AC-03).
+ */
+export function computeRoundCanonicalResults(
+  round: Round,
+  state: AppDatabaseState
+): RoundResultsSummary | undefined {
+  const { category, modality } = resolveRoundCategoryAndModality(round, state);
+  if (!category || !modality) return undefined;
+
+  const snapshot = round.snapshot || state.roundSnapshots?.[round.id];
+  const effectivePanel = resolveEffectiveRoundPanel(round.id, state).panel.assignedJudgeIds;
+  const frozenPanel = snapshot?.judgePanel?.assignedJudgeIds;
+  const judgePanel = Array.isArray(frozenPanel) && frozenPanel.length > 0 ? frozenPanel : effectivePanel;
+
+  const legacyKey = round.categoryId ? `${round.categoryId}_${round.modalityId}` : undefined;
+  const tieResolution =
+    state.tieResolutions?.[round.id] || (legacyKey ? state.tieResolutions?.[legacyKey] : undefined);
+
+  return calculateRoundResults({
+    category,
+    modality,
+    dancers: state.dancers || [],
+    scores: state.scores || [],
+    competition: state.competition,
+    judgePanel,
+    roundId: round.id,
+    roundType: round.type,
+    tieResolution,
+    options: {
+      applyTieResolution: true,
+      includeLegacyUnscopedScores: isLegacyDefaultRound(round, state.rounds),
+    },
+    additionalMedalists:
+      snapshot?.additionalMedalists ?? modality?.additionalMedalists ?? category?.additionalMedalists ?? 0,
+  });
+}
+
+/**
+ * Deriva (sin persistir) la cualificación vigente de una ronda (Step 3F, D2).
+ *
+ * La lectura NO congela ni audita: el congelado ocurre al publicar. Una ronda
+ * ya publicada expone su registro congelado, que es el que manda.
+ */
+export function deriveRoundQualification(
+  round: Round,
+  state: AppDatabaseState
+): ReturnType<typeof computeQualification> | undefined {
+  const snapshot = round.snapshot || state.roundSnapshots?.[round.id];
+  const results = computeRoundCanonicalResults(round, state);
+  if (!results) return undefined;
+  const qualifyingSlots = resolveQualifyingSlots(round, snapshot);
+  return computeQualification({ round, snapshot, results, qualifyingSlots });
+}
+
+/**
+ * Congela la cualificación de una ronda (Step 3F, D2/GATE-C).
+ *
+ * Se invoca al PUBLICAR la ronda: la decisión de avance queda congelada junto al
+ * snapshot, es reproducible y auditable. Si la ronda ya tenía una cualificación
+ * (reapertura → republicación), el registro anterior NO se sobrescribe: el nuevo
+ * lo referencia en `supersedes`.
+ */
+export function freezeRoundQualification(
+  roundId: string,
+  state: AppDatabaseState,
+  actor: ActorContext
+): QualificationRecord | undefined {
+  const round = getRoundById(roundId, state);
+  if (!round) return undefined;
+
+  const snapshot = round.snapshot || state.roundSnapshots?.[round.id];
+  const results = computeRoundCanonicalResults(round, state);
+  if (!results) return undefined;
+
+  const qualifyingSlots = resolveQualifyingSlots(round, snapshot);
+  const computation = computeQualification({ round, snapshot, results, qualifyingSlots });
+  const previous = state.qualifications?.[round.id];
+
+  const record = buildQualificationRecord({
+    round,
+    snapshot,
+    computation,
+    computedByUserId: actor.userId,
+    resultVersionRef: typeof state.version === 'number' ? state.version : 0,
+    previous,
+  });
+
+  if (!state.qualifications) {
+    state.qualifications = {};
+  }
+  /*
+   * Historial append-only: cada registro congelado se conserva. `qualifications`
+   * apunta al REGISTRO VIGENTE; el historial conserva todos los anteriores, de modo
+   * que una cadena de reaperturas y republicaciones no destruye ninguna decisión
+   * de clasificación previa (AC-09).
+   */
+  if (!state.qualificationHistory) {
+    state.qualificationHistory = {};
+  }
+  if (!Array.isArray(state.qualificationHistory[round.id])) {
+    state.qualificationHistory[round.id] = [];
+  }
+  state.qualificationHistory[round.id].push(record);
+  state.qualifications[round.id] = record;
+
+  if (previous) {
+    appendAudit(
+      state,
+      actor,
+      'qualification_calculated',
+      `Cualificación recalculada de la ronda "${round.name}": ${record.qualifiedCount} clasificados de ${record.qualifyingSlotsAplicado} cupos${record.tieAtCut ? ' (empate en la frontera: avanzan todos los empatados)' : ''}.`,
+      {
+        roundId: round.id,
+        previousValue: {
+          computedAt: previous.computedAt,
+          qualifiedCount: previous.qualifiedCount,
+          tieAtCut: previous.tieAtCut,
+        },
+        newValue: {
+          computedAt: record.computedAt,
+          qualifiedCount: record.qualifiedCount,
+          tieAtCut: record.tieAtCut,
+        },
+      }
+    );
+  }
+
+  appendAudit(
+    state,
+    actor,
+    'qualification_resolved',
+    computation.configured
+      ? `Cualificación congelada de la ronda "${round.name}": ${computation.qualifiedCount} clasificados de ${computation.qualifyingSlots} cupos${computation.tieAtCut ? ' (empate en la frontera: avanzan todos los empatados)' : ''}.`
+      : `Cualificación congelada de la ronda "${round.name}": la ronda no declara cupos de avance.`,
+    {
+      roundId: round.id,
+      previousValue: previous ? { computedAt: previous.computedAt, qualifiedCount: previous.qualifiedCount } : undefined,
+      newValue: {
+        computedAt: record.computedAt,
+        qualifiedCount: record.qualifiedCount,
+        qualifyingSlotsAplicado: record.qualifyingSlotsAplicado,
+        tieAtCut: record.tieAtCut,
+      },
+    }
+  );
+
+  return record;
+}
+
+/**
+ * Marca la ronda como READY (Step 3F, D10/ADR-3F-010).
+ *
+ * READY significa "la configuración pasó la validación requerida". No congela nada:
+ * el congelado ocurre al abrir. Es reversible (READY → DRAFT) para reeditar.
+ */
+export function markRoundReady(
+  roundId: string,
+  state: AppDatabaseState,
+  actor: ActorContext,
+  options?: RoundMutationOptions
+): Round {
+  const round = getRoundById(roundId, state);
+  if (!round) {
+    throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
+  }
+
+  if (round.status !== 'draft') {
+    throw new JudgePanelImmutabilityError(
+      `Solo una ronda en estado "draft" puede marcarse como "ready" (estado actual: "${round.status}").`
+    );
+  }
+
+  assertRoundVersion(round, options, state, actor);
+
+  const { category, modality } = resolveRoundCategoryAndModality(round, state);
+  if (!modality) {
+    throw new JudgePanelDomainError(
+      `La modalidad "${round.modalityId}" no existe: la ronda no puede declararse lista.`
+    );
+  }
+
+  const ownPanel = round.judgePanel?.assignedJudgeIds || [];
+  const isLegacy = isLegacyDefaultRound(round, state.rounds);
+  const modalityPanel = Array.isArray(modality.assignedJudgeIds) ? modality.assignedJudgeIds : [];
+
+  /*
+   * Panel resoluble (ADR-3F-010 (i)). Una ronda legacy con panel vacío es válida:
+   * su autoridad cae al panel de la modalidad (C2). Una ronda moderna sin panel no
+   * tiene autoridad de calificación y no puede declararse lista.
+   */
+  if (ownPanel.length === 0 && !(isLegacy && modalityPanel.length > 0)) {
+    throw new JudgePanelDomainError(
+      `La ronda "${round.name}" no tiene panel de jueces asignado: asigna al menos un juez antes de declararla lista.`
+    );
+  }
+
+  const panelSize = ownPanel.length > 0 ? ownPanel.length : modalityPanel.length;
+  validateQuorumRequirement(round.judgePanel.quorum, panelSize);
+
+  const criteria = state.criteria || [];
+  const rubrics = state.rubrics || [];
+  if (criteria.length === 0 && rubrics.length === 0) {
+    throw new JudgePanelDomainError(
+      `La ronda "${round.name}" no puede declararse lista: no hay criterios de evaluación configurados.`
+    );
+  }
+
+  if (
+    round.qualifyingSlots !== undefined &&
+    (!Number.isInteger(round.qualifyingSlots) || round.qualifyingSlots < 0)
+  ) {
+    throw new JudgePanelDomainError(
+      'Los cupos de clasificación deben ser un número entero mayor o igual a 0.'
+    );
+  }
+
+  setRoundStatus(
+    round,
+    'ready',
+    state,
+    actor,
+    `Ronda "${round.name}" declarada lista: configuración validada (${panelSize} Panel(es) de jurados, cuórum "${round.judgePanel.quorum.mode}").`
+  );
+  bumpVersion(state);
+
+  return round;
+}
+
+/**
+ * Devuelve la ronda a DRAFT para reeditar su configuración (Step 3F, D10).
+ */
+export function markRoundDraft(
+  roundId: string,
+  state: AppDatabaseState,
+  actor: ActorContext,
+  options?: RoundMutationOptions
+): Round {
+  const round = getRoundById(roundId, state);
+  if (!round) {
+    throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
+  }
+  if (round.status !== 'ready') {
+    throw new JudgePanelImmutabilityError(
+      `Solo una ronda en estado "ready" puede volver a "draft" (estado actual: "${round.status}").`
+    );
+  }
+  assertRoundVersion(round, options, state, actor);
+  setRoundStatus(round, 'draft', state, actor, `Ronda "${round.name}" reabierta para edición de configuración.`);
+  bumpVersion(state);
+  return round;
+}
+
+/**
+ * OPEN → SCORING (Step 3F, D10/ADR-3F-010 (iii)).
+ *
+ * El gatillo es observable y no inventa regla nueva: la PRIMERA nota aceptada de
+ * la ronda. Si la ronda ya está en `scoring`, la operación es idempotente.
+ */
+export function beginScoring(
+  roundId: string,
+  state: AppDatabaseState,
+  actor: ActorContext
+): Round {
+  const round = getRoundById(roundId, state);
+  if (!round) {
+    throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
+  }
+  if (round.status !== 'open') {
+    return round;
+  }
+  setRoundStatus(
+    round,
+    'scoring',
+    state,
+    actor,
+    `Ronda "${round.name}" pasó a "scoring": se registró la primera calificación.`
+  );
+  bumpVersion(state);
+  return round;
+}
+
+/**
+ * Entra en DELIBERATING (Step 3F, D10/ADR-3F-010 (iv)).
+ *
+ * La deliberación humana se requiere cuando la ronda tiene un empate que exige
+ * decisión. El sistema NO resuelve el empate: solo lo registra y bloquea el
+ * cierre hasta que exista una resolución humana.
+ */
+export function enterDeliberation(
+  roundId: string,
+  state: AppDatabaseState,
+  actor: ActorContext
+): Round {
+  const round = getRoundById(roundId, state);
+  if (!round) {
+    throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
+  }
+  if (round.status === 'deliberating') {
+    return round;
+  }
+  if (round.status !== 'open' && round.status !== 'scoring') {
+    throw new JudgePanelImmutabilityError(
+      `No se puede deliberation la ronda "${round.name}" porque se encuentra en estado "${round.status}".`
+    );
+  }
+  setRoundStatus(
+    round,
+    'deliberating',
+    state,
+    actor,
+    `Ronda "${round.name}" entra en deliberación: hay un empate que requiere decisión humana.`
+  );
+  appendAudit(
+    state,
+    actor,
+    'round_deliberation_entered',
+    `Deliberación abierta para la ronda "${round.name}". El cierre queda pendiente de resolución humana.`,
+    { roundId: round.id, newValue: { status: 'deliberating' } }
+  );
+  bumpVersion(state);
+  return round;
+}
+
+/**
+ * Sale de DELIBERATING (Step 3F, D10): la resolución humana quedó registrada.
+ */
+export function exitDeliberation(
+  roundId: string,
+  state: AppDatabaseState,
+  actor: ActorContext
+): Round {
+  const round = getRoundById(roundId, state);
+  if (!round) {
+    throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
+  }
+  if (round.status !== 'deliberating') {
+    return round;
+  }
+  setRoundStatus(
+    round,
+    'scoring',
+    state,
+    actor,
+    `Ronda "${round.name}" sale de deliberación: la resolución humana quedó registrada.`
+  );
+  appendAudit(
+    state,
+    actor,
+    'round_deliberation_exited',
+    `Deliberación cerrada para la ronda "${round.name}".`,
+    { roundId: round.id, newValue: { status: 'scoring' } }
+  );
+  bumpVersion(state);
+
+  /*
+   * CUALIFICACIÓN (Step 3F, §7.1): al salir de la deliberación de una ronda que
+   * YA tenía una cualificación congelada (es decir, una ronda reabierta) se
+   * recalcula y se congela el nuevo registro, que referencia al anterior en
+   * `supersedes`. La publicación anterior queda trazable.
+   */
+  if (state.qualifications?.[round.id]) {
+    freezeRoundQualification(round.id, state, actor);
+  }
+
+  return round;
+}
+
+/**
+ * ¿Requiere la ronda deliberación humana antes de cerrarse?
+ *
+ * Regla (ADR-3F-010): hay empate que requiere debate (`hasDebateTies`) y todavía
+ * no existe resolución humana registrada. Las rondas heredadas con empates
+ * históricos sin resolver se grandfatheran: no se bloquea su cierre retroactivo.
+ */
+export function evaluateRoundDeliberationRequirement(
+  round: Round,
+  state: AppDatabaseState
+): { required: boolean; hasDebateTies: boolean; resolved: boolean; grandfathered: boolean } {
+  const results = computeRoundCanonicalResults(round, state);
+  const hasDebateTies = results?.tieDetectionResult?.hasDebateTies === true;
+
+  const legacyKey = round.categoryId ? `${round.categoryId}_${round.modalityId}` : undefined;
+  const resolution =
+    state.tieResolutions?.[round.id] || (legacyKey ? state.tieResolutions?.[legacyKey] : undefined);
+  const resolved = Boolean(
+    resolution && Array.isArray(resolution.resolvedRanking) && resolution.resolvedRanking.length > 0
+  );
+
+  const grandfathered = isLegacyDefaultRound(round, state.rounds);
+
+  return {
+    required: hasDebateTies && !resolved && !grandfathered,
+    hasDebateTies,
+    resolved,
+    grandfathered,
+  };
 }
 
 /**
@@ -980,8 +1716,9 @@ export function closeRound(
   roundId: string,
   payload: CloseRoundPayload = {},
   state: AppDatabaseState,
-  actor: ActorContext
-): { round: Round; quorumResult: QuorumEvaluationResult; overridden: boolean } {
+  actor: ActorContext,
+  options?: RoundMutationOptions
+): { round: Round; quorumResult: QuorumEvaluationResult; overridden: boolean; deliberationOverridden: boolean } {
   const round = getRoundById(roundId, state);
   if (!round) {
     throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
@@ -1003,29 +1740,71 @@ export function closeRound(
     );
   }
 
+  assertRoundVersion(round, options, state, actor);
+
+  const forceRequested = payload.forceClose === true;
+  if (forceRequested) {
+    if (actor.userRole !== 'admin' && actor.userRole !== 'superadmin') {
+      throw new JudgePanelDomainError(
+        'Permiso denegado: solo administradores o superadministradores pueden aplicar una dispensa de quórum.',
+        403
+      );
+    }
+    if (!payload.overrideReason || payload.overrideReason.trim().length < 10) {
+      throw new JudgePanelDomainError(
+        'La dispensa de quórum requiere una justificación detallada obligatoria (mínimo 10 caracteres).'
+      );
+    }
+  }
+
+  /*
+   * DELIBERACIÓN (Step 3F, D10/ADR-3F-010). Si la ronda tiene un empate que exige
+   * debate y no hay resolución humana, el cierre se bloquea: la aplicación
+   * registra el empate pero NUNCA decide un ganador. El administrador puede
+   * forzar el cierre con `forceClose` + motivo, lo que cierra el ciclo SIN
+   * resolver el empate (la regla de corte D3 se aplica igual).
+   */
+  const deliberation = evaluateRoundDeliberationRequirement(round, state);
+  let deliberationOverridden = false;
+  if (deliberation.required) {
+    if (!forceRequested) {
+      throw new RoundDeliberationRequiredError(
+        `La ronda "${round.name}" tiene un empate que requiere deliberación humana antes de cerrarse. Registre la resolución del jurado o cierre con dispensa administrativa justificada.`,
+        {
+          roundId: round.id,
+          roundName: round.name,
+          hasDebateTies: deliberation.hasDebateTies,
+        }
+      );
+    }
+    deliberationOverridden = true;
+    appendAudit(
+      state,
+      actor,
+      'round_deliberation_overridden',
+      `Cierre de la ronda "${round.name}" con dispensa administrativa sobre un empate sin resolver. El cierre NO determina clasificados. Motivo: ${payload.overrideReason!.trim()}`,
+      { roundId: round.id, newValue: deliberation }
+    );
+  }
+
   // Recalcular quórum desde el estado autoritativo del servidor
   const quorumStatus = evaluateRoundQuorumStatus(round.id, state);
 
   if (!quorumStatus.quorumReached) {
-    if (payload.forceClose) {
-      if (actor.userRole !== 'admin' && actor.userRole !== 'superadmin') {
-        throw new JudgePanelDomainError(
-          'Permiso denegado: solo administradores o superadministradores pueden aplicar una dispensa de quórum.',
-          403
-        );
-      }
-      if (!payload.overrideReason || payload.overrideReason.trim().length < 10) {
-        throw new JudgePanelDomainError(
-          'La dispensa de quórum requiere una justificación detallada obligatoria (mínimo 10 caracteres).'
-        );
-      }
-
-      round.status = 'closed';
+    if (forceRequested) {
+      const previousStatus = round.status;
+      setRoundStatus(
+        round,
+        'closed',
+        state,
+        actor,
+        `Ronda "${round.name}" cambió de estado "${previousStatus}" a "closed" bajo dispensa administrativa.`
+      );
       round.closedAt = new Date().toISOString();
       round.closedByUserId = actor.userId;
       round.isPanelLocked = true;
       round.quorumOverridden = true;
-      round.overrideReason = payload.overrideReason.trim();
+      round.overrideReason = payload.overrideReason!.trim();
       round.overrideByUserId = actor.userId;
 
       bumpVersion(state);
@@ -1034,17 +1813,25 @@ export function closeRound(
         actor,
         'quorum_override_requested',
         `Cierre forzado con dispensa de quórum en ronda "${round.name}". Motivo: ${round.overrideReason}`,
-        { roundId: round.id, newValue: quorumStatus }
+        {
+          roundId: round.id,
+          previousValue: { status: previousStatus },
+          newValue: { status: 'closed', quorum: quorumStatus },
+        }
       );
       appendAudit(
         state,
         actor,
         'round_closed',
         `Ronda "${round.name}" cerrada formalmente bajo dispensa administrativa.`,
-        { roundId: round.id }
+        {
+          roundId: round.id,
+          previousValue: { status: previousStatus },
+          newValue: { status: 'closed', closedAt: round.closedAt, closedByUserId: actor.userId },
+        }
       );
 
-      return { round, quorumResult: quorumStatus, overridden: true };
+      return { round, quorumResult: quorumStatus, overridden: true, deliberationOverridden };
     }
 
     // Quórum insatisfecho sin override
@@ -1063,7 +1850,14 @@ export function closeRound(
   }
 
   // Quórum satisfecho naturalmente
-  round.status = 'closed';
+  const previousStatus = round.status;
+  setRoundStatus(
+    round,
+    'closed',
+    state,
+    actor,
+    `Ronda "${round.name}" cambió de estado "${previousStatus}" a "closed".`
+  );
   round.closedAt = new Date().toISOString();
   round.closedByUserId = actor.userId;
   round.isPanelLocked = true;
@@ -1075,17 +1869,25 @@ export function closeRound(
     actor,
     'round_quorum_satisfied',
     `Quórum alcanzado exitosamente en ronda "${round.name}" (${quorumStatus.evaluatedAssignedJudgeCount}/${quorumStatus.assignedJudgeCount} jueces).`,
-    { roundId: round.id, newValue: quorumStatus }
+    {
+      roundId: round.id,
+      previousValue: { status: previousStatus },
+      newValue: { status: 'closed', quorum: quorumStatus },
+    }
   );
   appendAudit(
     state,
     actor,
     'round_closed',
     `Ronda "${round.name}" cerrada formalmente con quórum reglamentario completo.`,
-    { roundId: round.id }
+    {
+      roundId: round.id,
+      previousValue: { status: previousStatus },
+      newValue: { status: 'closed', closedAt: round.closedAt, closedByUserId: actor.userId },
+    }
   );
 
-  return { round, quorumResult: quorumStatus, overridden: false };
+  return { round, quorumResult: quorumStatus, overridden: false, deliberationOverridden };
 }
 
 /**
@@ -1096,12 +1898,21 @@ export function closeRound(
 export function finalizeRound(
   roundId: string,
   state: AppDatabaseState,
-  actor: ActorContext
-): { round: Round; quorumResult: QuorumEvaluationResult } {
+  actor: ActorContext,
+  options?: RoundMutationOptions
+): { round: Round; quorumResult: QuorumEvaluationResult; qualification?: QualificationRecord } {
   const round = getRoundById(roundId, state);
   if (!round) {
     throw new JudgePanelDomainError(`La ronda "${roundId}" no existe.`, 404);
   }
+
+  /*
+   * El control de versión va ANTES de la vía idempotente: si el cliente envía un
+   * token obsoleto, la mutación se rechaza aunque la ronda ya esté publicada.
+   * Aceptar el token obsoleto "porque no cambia nada" sería un lost update
+   * silencioso (D7).
+   */
+  assertRoundVersion(round, options, state, actor);
 
   if (round.status === 'published') {
     return { round, quorumResult: evaluateRoundQuorumStatus(round.id, state) };
@@ -1129,21 +1940,43 @@ export function finalizeRound(
     );
   }
 
-  round.status = 'published';
+  const previousStatus = round.status;
+  setRoundStatus(
+    round,
+    'published',
+    state,
+    actor,
+    `Ronda "${round.name}" cambió de estado "${previousStatus}" a "published".`
+  );
   round.publishedAt = new Date().toISOString();
   round.publishedByUserId = actor.userId;
   round.isPanelLocked = true;
 
   bumpVersion(state);
+
+  /*
+   * La cualificación se congela AL PUBLICAR (Step 3F, D2/GATE-C): la decisión de
+   * avance queda tied al snapshot y al resultado oficial de esa publicación.
+   */
+  const qualification = freezeRoundQualification(round.id, state, actor);
+
   appendAudit(
     state,
     actor,
     'round_published',
     `Resultados oficiales de la ronda "${round.name}" publicados públicamente.`,
-    { roundId: round.id }
+    {
+      roundId: round.id,
+      previousValue: { status: previousStatus },
+      newValue: {
+        status: 'published',
+        publishedAt: round.publishedAt,
+        publishedByUserId: actor.userId,
+      },
+    }
   );
 
-  return { round, quorumResult: quorumStatus };
+  return { round, quorumResult: quorumStatus, qualification };
 }
 
 /**
@@ -1153,7 +1986,8 @@ export function reopenRound(
   roundId: string,
   reason: string,
   state: AppDatabaseState,
-  actor: ActorContext
+  actor: ActorContext,
+  options?: RoundMutationOptions
 ): Round {
   if (actor.userRole !== 'superadmin') {
     throw new JudgePanelDomainError('Solo un superadministrador puede reabrir una ronda cerrada.', 403);
@@ -1174,17 +2008,54 @@ export function reopenRound(
     );
   }
 
+  assertRoundVersion(round, options, state, actor);
+
   const previousStatus = round.status;
   const previousOverride = {
     quorumOverridden: round.quorumOverridden === true,
     overrideReason: round.overrideReason,
     overrideByUserId: round.overrideByUserId,
   };
-  round.status = 'scoring';
-  round.closedAt = undefined;
-  round.closedByUserId = undefined;
-  round.publishedAt = undefined;
-  round.publishedByUserId = undefined;
+  const previousClosedAt = round.closedAt;
+  const previousClosedByUserId = round.closedByUserId;
+  const previousPublishedAt = round.publishedAt;
+  const previousPublishedByUserId = round.publishedByUserId;
+  const previousQualification = state.qualifications?.[round.id];
+
+  /*
+   * REOPEN (Step 3F, D6): `closedAt/closedBy` y `publishedAt/publishedBy` NUNCA se
+   * borran. Se conservan en la ronda y la publicación superada se traslada al
+   * historial append-only, de modo que el resultado publicado anterior siempre es
+   * reconstruible y trazable.
+   */
+  if (!Array.isArray(round.publicationHistory)) {
+    round.publicationHistory = [];
+  }
+  round.publicationHistory.push({
+    previousClosedAt,
+    previousClosedByUserId,
+    previousPublishedAt,
+    previousPublishedByUserId,
+    supersededAt: new Date().toISOString(),
+    supersededByUserId: actor.userId,
+    reason: reason.trim(),
+    qualificationRef: previousQualification
+      ? {
+          computedAt: previousQualification.computedAt,
+          qualifiedCount: previousQualification.qualifiedCount,
+          sourceSnapshotRef: previousQualification.sourceSnapshotRef,
+        }
+      : undefined,
+  });
+
+  setRoundStatus(
+    round,
+    'scoring',
+    state,
+    actor,
+    `Ronda "${round.name}" reabierta desde estado "${previousStatus}". Motivo: ${reason.trim()}`
+  );
+
   /*
    * Reabrir tiene que devolver la ronda al estado de exigencia plena. Si se
    * conservaba `quorumOverridden`, el siguiente `finalizeRound` publicaba sin
@@ -1195,6 +2066,7 @@ export function reopenRound(
   round.overrideReason = undefined;
   round.overrideByUserId = undefined;
 
+  /* `setRoundStatus` ya incrementó la versión de la ronda: no se duplica. */
   bumpVersion(state);
   appendAudit(
     state,
@@ -1203,8 +2075,19 @@ export function reopenRound(
     `Ronda "${round.name}" reabierta desde estado "${previousStatus}". Motivo: ${reason.trim()}`,
     {
       roundId: round.id,
-      previousValue: { status: previousStatus, ...previousOverride },
-      newValue: { status: 'scoring', quorumOverridden: false },
+      previousValue: {
+        status: previousStatus,
+        ...previousOverride,
+        closedAt: previousClosedAt,
+        closedByUserId: previousClosedByUserId,
+        publishedAt: previousPublishedAt,
+        publishedByUserId: previousPublishedByUserId,
+      },
+      newValue: {
+        status: 'scoring',
+        quorumOverridden: false,
+        publicationHistoryLength: round.publicationHistory.length,
+      },
     }
   );
 
@@ -1227,12 +2110,31 @@ export function validateJudgeScoringAuthorization(
   const panel = resolved.panel;
   const round = resolved.round;
 
-  if (round && (round.status === 'closed' || round.status === 'published')) {
-    return {
-      authorized: false,
-      statusCode: 409,
-      error: `No se pueden registrar calificaciones: la ronda "${round.name}" está ${round.status === 'published' ? 'publicada' : 'cerrada'} y no acepta más notas.`,
-    };
+  /*
+   * GATE POSITIVO DE CALIFICACIÓN (Step 3F, D6/ADR-3F-006).
+   *
+   * Antes bastaba con que la ronda NO estuviera cerrada/publicada, de modo que se
+   * aceptaban notas en `draft`/`ready`/`deliberating`. Ahora solo califica una
+   * ronda `open` o `scoring`.
+   *
+   * Carván de compatibilidad legacy (C1): la ronda sintética por defecto de una
+   * modalidad migrada nace en `draft` y debe seguir siendo operable, o las
+   * competencias ya migradas quedarían sin poder calificar ni cerrar.
+   */
+  if (round) {
+    const isScorableStatus = round.status === 'open' || round.status === 'scoring';
+    const legacyCaravan =
+      (round.status === 'draft' || round.status === 'ready') &&
+      isLegacyDefaultRound(round, state.rounds);
+    if (!isScorableStatus && !legacyCaravan) {
+      return {
+        authorized: false,
+        statusCode: 409,
+        error:
+          `No se pueden registrar calificaciones: la ronda "${round.name}" se encuentra en estado "${round.status}" ` +
+          `y no admite capturas. Solo las rondas abiertas o en captura aceptan notas.`,
+      };
+    }
   }
 
   if (!panel || !Array.isArray(panel.assignedJudgeIds) || panel.assignedJudgeIds.length === 0) {
@@ -1291,11 +2193,12 @@ export function overrideQuorumEmergency(
   roundId: string,
   payload: EmergencyQuorumOverridePayload,
   state: AppDatabaseState,
-  actor: ActorContext
-): { round: Round; quorumResult: ReturnType<typeof evaluateRoundQuorum>; overridden: boolean } {
+  actor: ActorContext,
+  options?: RoundMutationOptions
+): { round: Round; quorumResult: ReturnType<typeof evaluateRoundQuorum>; overridden: boolean; deliberationOverridden: boolean } {
   const closePayload: CloseRoundPayload = {
     forceClose: true,
     overrideReason: payload?.reason,
   };
-  return closeRound(roundId, closePayload, state, actor);
+  return closeRound(roundId, closePayload, state, actor, options);
 }

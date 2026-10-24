@@ -534,5 +534,58 @@ export function migrateStateV1ToV2(state: any): any {
   return migrated;
 }
 
+/**
+ * Migración V2 → V3 (Step 3F, §16 del contrato de arquitectura).
+ *
+ * Añade:
+ * - `schemaVersion: 3`.
+ * - La colección de nivel de ronda `qualifications` (cualificación congelada).
+ * - `version` (token de concurrencia optimista) en las rondas que aún no lo tienen.
+ *
+ * Reglas:
+ * - Determinista, segura e idempotente (una base ya en V3 se devuelve tal cual).
+ * - NO reescribe el cuádruplo legacy de las rondas migradas
+ *   (`id`, `legacyRoundKey`, `rulesetVersionId`, sin snapshot): solo se AGREGA el
+ *   token de versión, que no participa en ningún predicado de compatibilidad.
+ * - No ejecuta migraciones destructivas sobre datos reales.
+ */
+export function migrateStateV2ToV3(state: any): any {
+  if (!state || typeof state !== 'object' || Array.isArray(state)) {
+    return state;
+  }
+  if (state.schemaVersion === 3) {
+    return state;
+  }
+
+  const migrated: any = { ...state };
+  migrated.schemaVersion = 3;
+
+  if (
+    !migrated.qualifications ||
+    typeof migrated.qualifications !== 'object' ||
+    Array.isArray(migrated.qualifications)
+  ) {
+    migrated.qualifications = {};
+  }
+
+  if (
+    !migrated.qualificationHistory ||
+    typeof migrated.qualificationHistory !== 'object' ||
+    Array.isArray(migrated.qualificationHistory)
+  ) {
+    migrated.qualificationHistory = {};
+  }
+
+  if (Array.isArray(migrated.rounds)) {
+    migrated.rounds = migrated.rounds.map((round: any) => {
+      if (!round || typeof round !== 'object') return round;
+      if (Number.isInteger(round.version) && round.version >= 0) return round;
+      return { ...round, version: 0 };
+    });
+  }
+
+  return migrated;
+}
+
 export type { StateStore, JsonStateStoreOptions } from './stateStore.ts';
 export { JsonStateStore } from './stateStore.ts';

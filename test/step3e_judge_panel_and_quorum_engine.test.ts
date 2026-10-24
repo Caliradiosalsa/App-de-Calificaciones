@@ -836,6 +836,16 @@ describe('STEP 3E: JUDGE PANEL & QUORUM ENFORCEMENT ENGINE', () => {
         adminActor
       );
 
+      /*
+       * Step 3F (D6/ADR-3F-006): el gate de calificación pasó de "no cerrada ni
+       * publicada" a un estado POSITIVO. Una ronda en `draft` NO admite notas.
+       */
+      const draftCheck = validateJudgeScoringAuthorization(round.id, 'usr-juez-1', state);
+      assert.equal(draftCheck.authorized, false, 'Una ronda en draft no admite calificaciones');
+      assert.equal(draftCheck.statusCode, 409);
+
+      openRound(round.id, state, adminActor);
+
       const check1 = validateJudgeScoringAuthorization(round.id, 'usr-juez-1', state);
       assert.equal(check1.authorized, true);
 
@@ -873,7 +883,7 @@ describe('STEP 3E: JUDGE PANEL & QUORUM ENFORCEMENT ENGINE', () => {
       const lateCheck = validateJudgeScoringAuthorization(round.id, 'usr-juez-1', state);
       assert.equal(lateCheck.authorized, false);
       assert.equal(lateCheck.statusCode, 409);
-      assert.match(lateCheck.error || '', /está cerrada y no acepta más notas/i);
+      assert.match(lateCheck.error || '', /no admite capturas/i);
     });
   });
 
@@ -979,7 +989,17 @@ describe('STEP 3E: JUDGE PANEL & QUORUM ENFORCEMENT ENGINE', () => {
         superActor
       );
       assert.equal(reopened.status, 'scoring');
-      assert.equal(reopened.closedAt, undefined);
+      /*
+       * Step 3F (D6): la reapertura NUNCA borra `closedAt`/`publishedAt`. Se
+       * trasladan al historial append-only `publicationHistory`, de modo que el
+       * cierre anterior siempre es trazable.
+       */
+      assert.ok(reopened.closedAt, 'closedAt debe conservarse tras la reapertura');
+      assert.ok(Array.isArray(reopened.publicationHistory));
+      assert.equal(reopened.publicationHistory!.length, 1);
+      assert.ok(reopened.publicationHistory![0].previousClosedAt);
+      assert.ok(reopened.publicationHistory![0].supersededAt);
+      assert.equal(reopened.publicationHistory![0].supersededByUserId, superActor.userId);
     });
   });
 
@@ -1239,6 +1259,9 @@ describe('STEP 3E: JUDGE PANEL & QUORUM ENFORCEMENT ENGINE', () => {
         adminActor
       );
 
+      // Step 3F (D6): la ronda debe estar abierta para admitir calificaciones.
+      openRound(round.id, state, adminActor);
+
       const ownParticipant = validateJudgeScoringAuthorization(round.id, 'usr-juez-1', state, {
         dancerId: 'dan-1',
         modalityId: 'mod-on1',
@@ -1491,6 +1514,28 @@ describe('STEP 3E: JUDGE PANEL & QUORUM ENFORCEMENT ENGINE', () => {
       });
       assert.equal(createRes.status, 201);
       const { round } = await createRes.json();
+
+      /*
+       * Step 3F (D6/ADR-3F-006): el gate de calificación es POSITIVO. La ronda
+       * debe abrirse antes de aceptar notas; en `draft` el servidor responde 409.
+       */
+      const draftScore = await fetch(`${baseUrl}/api/scores`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: await loginCookie('juez1') },
+        body: JSON.stringify({
+          roundId: round.id,
+          dancerId: 'dan-1',
+          criteriaScores: { 'crit-tecnica': 8, 'crit-sabor': 9 },
+        }),
+      });
+      assert.equal(draftScore.status, 409, 'Una ronda en draft no admite calificaciones');
+
+      const openRes = await fetch(`${baseUrl}/api/rounds/${round.id}/open`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Cookie: cookieAdmin },
+        body: JSON.stringify({}),
+      });
+      assert.equal(openRes.status, 200, await openRes.text());
 
       const cookieJuez = await loginCookie('juez1');
 

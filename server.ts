@@ -65,6 +65,7 @@ import {
   verifyBackup,
   restoreDatabaseFromBackup,
   migrateStateV1ToV2,
+  migrateStateV2ToV3,
 } from './src/server/persistence.ts';
 import {
   createCompetition,
@@ -142,11 +143,26 @@ import {
   reopenRound,
   overrideQuorumEmergency,
   validateJudgeScoringAuthorization,
+  markRoundReady,
+  markRoundDraft,
+  beginScoring,
+  enterDeliberation,
+  exitDeliberation,
+  computeRoundCanonicalResults,
+  deriveRoundQualification,
+  freezeRoundQualification,
   JudgePanelDomainError,
   JudgePanelImmutabilityError,
   QuorumNotSatisfiedError,
+  RoundVersionConflictError,
+  RoundDeliberationRequiredError,
 } from './src/services/judgePanelEngine.ts';
-import { findScoreIndex, isLegacyDefaultRound, resolveScoringRound } from './src/services/roundScope.ts';
+import {
+  findScoreIndex,
+  isLegacyDefaultRound,
+  isScoreInRound,
+  resolveScoringRound,
+} from './src/services/roundScope.ts';
 import {
   migrateJsonToSqlite,
   verifySqliteDatabase,
@@ -830,9 +846,13 @@ export function migrateState(rawState: any, isProduction: boolean, skipDemoSeed:
     penaltyDefinitions: rawState.penaltyDefinitions,
     rounds: rawState.rounds,
     roundSnapshots: rawState.roundSnapshots,
+    // Colección de nivel de ronda (Step 3F): sin esta entrada los datos se
+    // perderían en silencio al reiniciar (Riesgo R1 del contrato).
+    qualifications: rawState.qualifications,
+    qualificationHistory: rawState.qualificationHistory,
   };
 
-  return migrateStateV1ToV2(base);
+  return migrateStateV2ToV3(migrateStateV1ToV2(base));
 }
 
 export function createApp(options: CreateAppOptions = {}) {
@@ -863,8 +883,40 @@ export function createApp(options: CreateAppOptions = {}) {
     }
   }
 
+
+/**
+ * Campos RESERVADOS por el servidor dentro de una nota (Step 3F, D2/D8).
+ *
+ * - `isQualified`: la clasificación es un resultado DERIVADO a nivel de ronda
+ *   (Step 3F, D2/ADR-3F-002). NUNCA se persiste dentro de `ScoreSubmission`: si
+ *   viviera en la nota, una escritura de juez podría mutar la clasificación.
+ * - Las marcas de corrección administrativa y de revisión las escribe
+ *   exclusivamente el servidor. Aceptarlas desde el cuerpo del cliente
+ *   permitiría a un juez marcar su propia nota como corrección de mesa de
+ *   control y saltarse el control de concurrencia.
+ */
+const RESERVED_SCORE_FIELDS = [
+  'isQualified',
+  'isAdministrativeCorrection',
+  'administrativeCorrectionByUserId',
+  'administrativeCorrectionAt',
+  'administrativeCorrectionReason',
+  'updatedBySuperAdminAt',
+  'superAdminOverrideReason',
+  'revision',
+] as const;
+
+function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T {
+  if (!payload || typeof payload !== 'object') return payload;
+  const clean: any = { ...payload };
+  for (const field of RESERVED_SCORE_FIELDS) {
+    delete clean[field];
+  }
+  return clean;
+}
+
   // Sanitized public state: only safe User fields, never password or passwordHash, and omit internal idempotency cache
-  function getPublicState(): AppDatabaseState {
+  function getPublicState(role?: string): AppDatabaseState {
     // Se retiran del estado compartido tanto la caché de idempotencia (interna) como
     // el registro de auditoría: este último solo se sirve por GET /api/audit, restringido
     // a mesa de control. Un juez no necesita el historial completo de correcciones
@@ -872,6 +924,15 @@ export function createApp(options: CreateAppOptions = {}) {
     const { processedOperations, auditLog, ...cleanState } = appState;
     return {
       ...cleanState,
+      // GATE-A: la configuración de rondas se entrega completa a la mesa de control y
+      // recortada a los jueces (cupos de clasificación, metadatos, quórum, versión).
+      rounds: (appState.rounds || []).map((r) => sanitizeRoundForRole(r, role || 'judge')),
+      // La clasificación de una ronda no se vuelca en el estado compartido: el juez
+      // consulta la de SU ronda por el endpoint de cualificación, con autorización.
+      qualifications:
+        role === 'admin' || role === 'superadmin' ? appState.qualifications : undefined,
+      qualificationHistory:
+        role === 'admin' || role === 'superadmin' ? appState.qualificationHistory : undefined,
       users: appState.users.map((u) => ({
         id: u.id,
         username: u.username,
@@ -1221,7 +1282,7 @@ export function createApp(options: CreateAppOptions = {}) {
 
   // Read: get authoritative database state (requires authentication)
   app.get('/api/state', requireAuth as any, (req: AuthenticatedRequest, res: Response) => {
-    res.json(getPublicState());
+    res.json(getPublicState(req.sessionUser!.role));
   });
 
   // Write: DISALLOW global state overwrite for security
@@ -1246,7 +1307,7 @@ export function createApp(options: CreateAppOptions = {}) {
         return;
       }
 
-      const submission = req.body?.submission || req.body;
+      const submission = stripReservedScoreFields(req.body?.submission || req.body);
       if (!submission || !submission.dancerId) {
         res.status(400).json({ error: 'Datos de calificación incompletos' });
         return;
@@ -1681,6 +1742,22 @@ export function createApp(options: CreateAppOptions = {}) {
 
       appState.version = (appState.version || 0) + 1;
 
+      /*
+       * Step 3F (D10/ADR-3F-010 (iii)): la PRIMERA nota aceptada de la ronda mueve
+       * la ronda de `open` a `scoring`. Es el gatillo observable que ya existía:
+       * no se inventa ninguna regla nueva de negocio.
+       */
+      if (judgeAuth.roundId) {
+        const scoringRound = getRoundById(judgeAuth.roundId, appState);
+        if (scoringRound && scoringRound.status === 'open') {
+          beginScoring(scoringRound.id, appState, {
+            userId: submission.judgeId,
+            userName: submission.judgeName,
+            userRole: 'judge',
+          });
+        }
+      }
+
       const responsePayload = { success: true, score: newSubmission, version: appState.version };
 
       if (idempotencyKey) {
@@ -1960,6 +2037,21 @@ export function createApp(options: CreateAppOptions = {}) {
 
       appState.version = (appState.version || 0) + 1;
 
+      /*
+       * Step 3F (D10): la ausencia reportada por un juez también es una evaluación
+       * aceptada: si era la primera, la ronda pasa de `open` a `scoring`.
+       */
+      if (judgeAuth.roundId) {
+        const scoringRound = getRoundById(judgeAuth.roundId, appState);
+        if (scoringRound && scoringRound.status === 'open') {
+          beginScoring(scoringRound.id, appState, {
+            userId: judgeId,
+            userName: req.sessionUser!.name,
+            userRole: 'judge',
+          });
+        }
+      }
+
       const responsePayload = { success: true, score: newSubmission, version: appState.version };
 
       if (idempotencyKey) {
@@ -2112,6 +2204,49 @@ export function createApp(options: CreateAppOptions = {}) {
             'Ese juez ya tiene una calificación para el participante de destino. ' +
             'Revise ambas notas antes de decidir.',
           conflict: { existingScore: existingAtTarget, targetDancerId },
+        });
+        return;
+      }
+
+      /*
+       * FINALIDAD (Step 3F, D8/AC-11): el traslado mueve una nota y por tanto altera
+       * el resultado oficial. No puede hacerse sobre una ronda CLOSED o PUBLISHED:
+       * el mecanismo correcto es la corrección administrativa, que conserva motivo,
+       * revisión, actor y auditoría.
+       */
+      const sourceRoundResolution = resolveScoringRound(
+        appState,
+        sourceDancer.modalityId,
+        source.roundId,
+        sourceDancer.categoryId
+      );
+      const sourceRound =
+        sourceRoundResolution.round ||
+        (appState.rounds || []).find(
+          (r) =>
+            r.modalityId === sourceDancer.modalityId &&
+            (r.status === 'closed' || r.status === 'published') &&
+            isScoreInRound(
+              source,
+              r,
+              appState.rounds,
+              {
+                modalityId: sourceDancer.modalityId,
+                categoryId: sourceDancer.categoryId,
+              }
+            )
+        );
+      if (sourceRound && (sourceRound.status === 'closed' || sourceRound.status === 'published')) {
+        res.status(409).json({
+          error:
+            `No se puede trasladar una calificación de una ronda "${sourceRound.status}". ` +
+            'Use la corrección administrativa, que preserva el historial de la nota.',
+          conflict: {
+            scope: 'score_finality',
+            roundId: sourceRound.id,
+            roundStatus: sourceRound.status,
+            scoreId,
+          },
         });
         return;
       }
@@ -3034,6 +3169,19 @@ export function createApp(options: CreateAppOptions = {}) {
 
       appState.tieResolutions[resolutionKey] = recordedResolution;
 
+      /*
+       * Step 3F (D10/ADR-3F-010 (iv)): la ronda sale de `deliberating` cuando la
+       * resolución humana queda registrada. La deliberación es autoritativa: la
+       * aplicación registra la decisión, nunca la sustituye.
+       */
+      if (selectedRound && selectedRound.status === 'deliberating') {
+        exitDeliberation(selectedRound.id, appState, {
+          userId: currentUser.userId,
+          userName: currentUser.name,
+          userRole: currentUser.role,
+        });
+      }
+
       appendAuditEntry(appState, {
         ...(selectedRound ? { roundId: selectedRound.id } : {}),
         userId: currentUser.userId,
@@ -3150,7 +3298,14 @@ export function createApp(options: CreateAppOptions = {}) {
     requireRole('admin', 'superadmin') as any,
     (req: AuthenticatedRequest, res: Response) => {
       const { id } = req.params;
-      const updates = req.body;
+      /*
+       * El motivo se lee del cuerpo CRUDO: `administrativeCorrectionReason` es una
+       * ENTRADA legítima de esta ruta (no un campo reservado que deba persistirse
+       * sin control). El recorte de campos reservados se aplica a lo que se
+       * guarda, no a lo que la ruta necesita leer.
+       */
+      const rawUpdates = req.body || {};
+      const updates = stripReservedScoreFields(rawUpdates);
       const scoreIdx = appState.scores.findIndex((s) => s.id === id);
       if (scoreIdx === -1) {
         res.status(404).json({ error: 'Calificación no encontrada' });
@@ -3159,9 +3314,9 @@ export function createApp(options: CreateAppOptions = {}) {
 
       // El motivo de la corrección administrativa es obligatorio
       const reason = (
-        updates.administrativeCorrectionReason ||
-        updates.reason ||
-        updates.penaltyReason ||
+        rawUpdates.administrativeCorrectionReason ||
+        rawUpdates.reason ||
+        rawUpdates.penaltyReason ||
         ''
       ).trim();
       if (!reason) {
@@ -3641,14 +3796,103 @@ export function createApp(options: CreateAppOptions = {}) {
   );
 
   // SuperAdmin: delete score
+  /*
+   * Borrado destructivo de una nota (Step 3F, D8/ADR-3F-008).
+   *
+   * - 404 si la nota no existe (antes devolvía 200 y borraba nada).
+   * - 409 `score_finality` si la ronda de la nota está CLOSED o PUBLISHED: no
+   *   existe ninguna vía destructiva para resultados ya oficializados. El
+   *   mecanismo correcto es la CORRECCIÓN ADMINISTRATIVA, que conserva motivo,
+   *   revisión, actor, timestamp y auditoría.
+   * - La ronda se resuelve con `resolveScoringRound`/`isScoreInRound`, NO con
+   *   igualdad ingenua de `roundId` (las notas históricas no lo tienen).
+   */
   app.delete(
     '/api/scores/:id',
     requireAuth as any,
     requireRole('superadmin') as any,
-    (req: Request, res: Response) => {
+    (req: AuthenticatedRequest, res: Response) => {
       const { id } = req.params;
-      appState.scores = appState.scores.filter((s) => s.id !== id);
+      const scoreIndex = appState.scores.findIndex((s) => s.id === id);
+      if (scoreIndex < 0) {
+        res.status(404).json({ error: `La calificación "${id}" no existe.` });
+        return;
+      }
+
+      const target = appState.scores[scoreIndex];
+      const targetDancer = appState.dancers.find((d) => d.id === target.dancerId);
+      const resolution = resolveScoringRound(
+        appState,
+        targetDancer?.modalityId || '',
+        target.roundId,
+        targetDancer?.categoryId
+      );
+      /*
+       * Si la resolución automática NO identifica una ronda (nota legacy sin
+       * `roundId` en una modalidad con varias rondas), la nota puede seguir
+       * compitiendo en una ronda ya oficializada. Se barren las rondas de la
+       * modalidad y se busca aquella en la que la nota realmente cuenta: si esa
+       * ronda está cerrada o publicada, el borrado queda bloqueado.
+       */
+      const finalityRound =
+        resolution.round ||
+        (targetDancer
+          ? (appState.rounds || []).find(
+              (r) =>
+                r.modalityId === targetDancer.modalityId &&
+                (r.status === 'closed' || r.status === 'published') &&
+                isScoreInRound(
+                  target,
+                  r,
+                  appState.rounds,
+                  {
+                    modalityId: targetDancer.modalityId,
+                    categoryId: targetDancer.categoryId,
+                  }
+                )
+            )
+          : undefined);
+
+      const resolvedRound = resolution.round || finalityRound;
+      const participant =
+        targetDancer && resolvedRound
+          ? { modalityId: targetDancer.modalityId, categoryId: targetDancer.categoryId }
+          : undefined;
+
+      const belongsToResolvedRound =
+        !resolvedRound ||
+        isScoreInRound(target, resolvedRound, appState.rounds, participant);
+
+      if (
+        resolvedRound &&
+        belongsToResolvedRound &&
+        (resolvedRound.status === 'closed' || resolvedRound.status === 'published')
+      ) {
+        res.status(409).json({
+          error:
+            `No se puede eliminar una calificación de una ronda "${resolvedRound.status}". ` +
+            'Use la corrección administrativa, que preserva el historial de la nota.',
+          conflict: {
+            scope: 'score_finality',
+            roundId: resolvedRound.id,
+            roundStatus: resolvedRound.status,
+            scoreId: id,
+          },
+        });
+        return;
+      }
+
+      appState.scores.splice(scoreIndex, 1);
       appState.version = (appState.version || 0) + 1;
+      appendAuditEntry(appState, {
+        userId: req.sessionUser!.userId,
+        userName: req.sessionUser!.name,
+        userRole: req.sessionUser!.role,
+        action: 'score_deleted',
+        details: `Calificación "${id}" eliminada por superadministrador.`,
+        roundId: resolvedRound?.id,
+        previousValue: target,
+      });
       persistState();
       res.json({ success: true, version: appState.version });
     }
@@ -3684,6 +3928,61 @@ export function createApp(options: CreateAppOptions = {}) {
     requireRole('admin', 'superadmin') as any,
     (req: Request, res: Response) => {
       const { id } = req.params;
+      const dancerIndex = appState.dancers.findIndex((d) => d.id === id);
+      if (dancerIndex < 0) {
+        res.status(404).json({ error: `El participante "${id}" no existe.` });
+        return;
+      }
+      const dancerToRemove = appState.dancers[dancerIndex];
+
+      /*
+       * D8: eliminar un participante no puede descartar en silencio resultados ya
+       * oficializados. Si tiene notas en una ronda CLOSED o PUBLISHED se rechaza
+       * el borrado y se exige la corrección administrativa.
+       */
+      const participant = {
+        modalityId: dancerToRemove.modalityId,
+        categoryId: dancerToRemove.categoryId,
+      };
+      /*
+       * Se revisa CADA nota del participante: la ronda se resuelve por nota (no por
+       * modalidad) y, si la resolución automática no identifica una ronda, se barren
+       * las rondas de la modalidad buscando aquella en la que la nota cuenta.
+       */
+      const blockedRound = appState.scores
+        .filter((s) => s.dancerId === id)
+        .map((score) => {
+          const resolution = resolveScoringRound(
+            appState,
+            dancerToRemove.modalityId,
+            score.roundId,
+            dancerToRemove.categoryId
+          );
+          if (resolution.round) return resolution.round;
+          return (appState.rounds || []).find(
+            (r) =>
+              r.modalityId === dancerToRemove.modalityId &&
+              (r.status === 'closed' || r.status === 'published') &&
+              isScoreInRound(score, r, appState.rounds, participant)
+          );
+        })
+        .find((r) => r && (r.status === 'closed' || r.status === 'published'));
+
+      if (blockedRound) {
+        res.status(409).json({
+          error:
+            `No se puede eliminar el participante porque tiene calificaciones en la ronda "${blockedRound.status}" ` +
+            `"${blockedRound.name}". Los resultados oficializados no se descartan de forma destructiva.`,
+          conflict: {
+            scope: 'score_finality',
+            roundId: blockedRound.id,
+            roundStatus: blockedRound.status,
+            dancerId: id,
+          },
+        });
+        return;
+      }
+
       appState.dancers = appState.dancers.filter((d) => d.id !== id);
       appState.scores = appState.scores.filter((s) => s.dancerId !== id);
       appState.version = (appState.version || 0) + 1;
@@ -6433,6 +6732,76 @@ export function createApp(options: CreateAppOptions = {}) {
   );
 
   // ============================================================================
+  // STEP 3F: CICLO DE VIDA DE RONDA, CONCURRENCIA OPTIMISTA Y CUALIFICACIÓN
+  // ============================================================================
+
+  /**
+   * Token de concurrencia esperado (Step 3F, D7).
+   *
+   * Se acepta en el cuerpo (`expectedVersion`) o en la cabecera
+   * `X-Expected-Version`. Si NO viaja, la mutación conserva el comportamiento
+   * previo (last-write-wins) por compatibilidad con clientes REST existentes.
+   */
+  function readExpectedVersion(req: Request): number | undefined {
+    const raw =
+      (req.body && typeof req.body === 'object' ? (req.body as any).expectedVersion : undefined) ??
+      req.get('x-expected-version');
+    if (raw === undefined || raw === null || raw === '') return undefined;
+    const parsed = typeof raw === 'number' ? raw : Number(raw);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new JudgePanelDomainError(
+        'El token de versión esperado debe ser un número entero mayor o igual a 0.'
+      );
+    }
+    return parsed;
+  }
+
+  /**
+   * Respuesta canónica de error en las rutas de ronda (Step 3F).
+   *
+   * - 409 `round_version_conflict`: token de versión obsoleto. Incluye la ronda
+   *   vigente para que el cliente pueda reconciliar SIN adivinar.
+   * - 409 `round_deliberation_required`: hay un empate que exige decisión humana.
+   */
+  function respondWithRoundError(res: Response, err: any): void {
+    if (err instanceof RoundVersionConflictError) {
+      // La auditoría del conflicto debe sobrevivir: sin persistir, el evento
+      // `version_conflict` se perdería al reiniciar.
+      try {
+        persistState();
+      } catch (persistError) {
+        console.error('No se pudo persistir la auditoría de conflicto de versión:', persistError);
+      }
+      res.status(409).json({
+        error: err.message,
+        code: 'round_version_conflict',
+        conflict: {
+          scope: 'round_version',
+          roundId: err.conflict.roundId,
+          expectedVersion: err.conflict.expectedVersion,
+          currentVersion: err.conflict.currentVersion,
+          currentRound: err.conflict.currentRound,
+          attemptedPatch: err.conflict.attemptedPatch,
+        },
+      });
+      return;
+    }
+    if (err instanceof RoundDeliberationRequiredError) {
+      res.status(409).json({
+        error: err.message,
+        code: 'round_deliberation_required',
+        requiresDeliberation: true,
+        roundId: err.details.roundId,
+        roundName: err.details.roundName,
+      });
+      return;
+    }
+    res
+      .status((err as any)?.statusCode || getDomainErrorStatus(err))
+      .json({ error: err?.message || String(err) });
+  }
+
+  // ============================================================================
   // STEP 3E: MOTOR DE PANELES DE JURADOS Y ENFORCEMENT DE QUÓRUM
   // ============================================================================
 
@@ -6484,7 +6853,7 @@ export function createApp(options: CreateAppOptions = {}) {
         });
         res.json({ rounds });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6506,9 +6875,13 @@ export function createApp(options: CreateAppOptions = {}) {
         if (typeof status === 'string' && status) {
           rounds = rounds.filter((r) => r.status === status);
         }
-        res.json({ rounds, total: rounds.length });
+        const role = req.sessionUser!.role;
+        res.json({
+          rounds: rounds.map((r) => sanitizeRoundForRole(r, role)),
+          total: rounds.length,
+        });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6529,7 +6902,7 @@ export function createApp(options: CreateAppOptions = {}) {
         persistState();
         res.status(201).json({ success: true, round, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6545,9 +6918,9 @@ export function createApp(options: CreateAppOptions = {}) {
           res.status(404).json({ error: `La ronda "${req.params.id}" no existe.` });
           return;
         }
-        res.json({ round });
+        res.json({ round: sanitizeRoundForRole(round, req.sessionUser!.role) });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6564,11 +6937,14 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const round = updateRound(req.params.id, req.body, appState, actor);
+        const round = updateRound(req.params.id, req.body, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+          attemptedPatch: req.body,
+        });
         persistState();
         res.json({ success: true, round, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6585,11 +6961,13 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const result = deleteRound(req.params.id, appState, actor);
+        const result = deleteRound(req.params.id, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+        });
         persistState();
         res.json({ success: true, deleted: result.deletedId, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6607,7 +6985,7 @@ export function createApp(options: CreateAppOptions = {}) {
           isLocked: resolved.isLocked,
         });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6624,11 +7002,14 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const panel = updateJudgePanel(req.params.id, req.body, appState, actor);
+        const panel = updateJudgePanel(req.params.id, req.body, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+          attemptedPatch: req.body,
+        });
         persistState();
         res.json({ success: true, panel, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6645,11 +7026,13 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const round = lockJudgePanel(req.params.id, appState, actor);
+        const round = lockJudgePanel(req.params.id, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+        });
         persistState();
         res.json({ success: true, round, isPanelLocked: true, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6667,7 +7050,7 @@ export function createApp(options: CreateAppOptions = {}) {
         }
         res.json({ quorum: round.judgePanel.quorum });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6684,11 +7067,22 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const quorum = updateQuorumRequirement(req.params.id, req.body?.quorum || req.body, appState, actor);
+        /*
+         * El motor espera `{ quorum }`. La ruta aceptaba el cuerpo plano o
+         * envuelto y lo pasaba sin normalizar: cualquier cuerpo terminaba en
+         * `payload.quorum === undefined` → 400. Se normaliza aquí.
+         */
+        const quorumPayload = {
+          quorum: (req.body?.quorum || req.body) as any,
+        };
+        const quorum = updateQuorumRequirement(req.params.id, quorumPayload, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+          attemptedPatch: req.body,
+        });
         persistState();
         res.json({ success: true, quorum, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6702,7 +7096,7 @@ export function createApp(options: CreateAppOptions = {}) {
         const status = evaluateRoundQuorumStatus(req.params.id, appState);
         res.json({ quorumStatus: status });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6719,11 +7113,13 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const { round, snapshot } = openRound(req.params.id, appState, actor);
+        const { round, snapshot } = openRound(req.params.id, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+        });
         persistState();
         res.json({ success: true, round, status: round.status, snapshot, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6740,7 +7136,10 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const result = closeRound(req.params.id, req.body, appState, actor);
+        const result = closeRound(req.params.id, req.body, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+          attemptedPatch: req.body,
+        });
         persistState();
         res.json({
           success: true,
@@ -6750,10 +7149,25 @@ export function createApp(options: CreateAppOptions = {}) {
           version: appState.version,
         });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({
-          error: err?.message || String(err),
-          quorumStatus: (err as any)?.quorumStatus,
-        });
+        /*
+         * DELIBERACIÓN REQUERIDA (Step 3F, D10): la ronda tiene un empate que exige
+         * decisión humana. El servidor NO resuelve el empate: registra la ronda en
+         * `deliberating` y rechaza el cierre hasta que exista una resolución humana
+         * (o una dispensa administrativa justificada).
+         */
+        if (err instanceof RoundDeliberationRequiredError) {
+          try {
+            enterDeliberation(req.params.id, appState, {
+              userId: req.sessionUser!.userId,
+              userName: req.sessionUser!.name,
+              userRole: req.sessionUser!.role,
+            });
+            persistState();
+          } catch (transitionErr: any) {
+            console.error('No se pudo registrar la entrada en deliberación:', transitionErr);
+          }
+        }
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6770,16 +7184,19 @@ export function createApp(options: CreateAppOptions = {}) {
           userName: req.sessionUser!.name,
           userRole: req.sessionUser!.role,
         };
-        const result = finalizeRound(req.params.id, appState, actor);
+        const result = finalizeRound(req.params.id, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+        });
         persistState();
         res.json({
           success: true,
           round: result.round,
           quorumResult: result.quorumResult,
+          qualification: result.qualification || null,
           version: appState.version,
         });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6797,11 +7214,13 @@ export function createApp(options: CreateAppOptions = {}) {
           userRole: req.sessionUser!.role,
         };
         const { reason } = req.body || {};
-        const round = reopenRound(req.params.id, reason, appState, actor);
+        const round = reopenRound(req.params.id, reason, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+        });
         persistState();
         res.json({ success: true, round, status: round.status, version: appState.version });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
       }
     }
   );
@@ -6824,7 +7243,11 @@ export function createApp(options: CreateAppOptions = {}) {
             reason: req.body?.overrideReason || req.body?.reason || '',
           },
           appState,
-          actor
+          actor,
+          {
+            expectedVersion: readExpectedVersion(req),
+            attemptedPatch: req.body,
+          }
         );
         persistState();
         res.json({
@@ -6835,7 +7258,158 @@ export function createApp(options: CreateAppOptions = {}) {
           version: appState.version,
         });
       } catch (err: any) {
-        res.status((err as any)?.statusCode || getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
+        respondWithRoundError(res, err);
+      }
+    }
+  );
+
+  // ============================================================================
+  // STEP 3F: RUTAS DE CICLO DE VIDA Y CUALIFICACIÓN
+  // ============================================================================
+
+  /**
+   * Vista de ronda según el rol (GATE-A).
+   *
+   * La configuración de la mesa de control (cupos de clasificación, metadatos,
+   * regla de quórum y token de versión) NO se expone a los jueces: no se
+   * expone configuración "meramente porque existe".
+   */
+  function sanitizeRoundForRole(round: any, role: string): any {
+    if (!round || role === 'admin' || role === 'superadmin') return round;
+    const sanitized = { ...round };
+    delete sanitized.qualifyingSlots;
+    delete sanitized.metadata;
+    delete sanitized.version;
+    delete sanitized.publicationHistory;
+    if (sanitized.judgePanel && typeof sanitized.judgePanel === 'object') {
+      sanitized.judgePanel = { ...sanitized.judgePanel };
+      delete sanitized.judgePanel.quorum;
+    }
+    if (sanitized.snapshot && typeof sanitized.snapshot === 'object') {
+      // El snapshot conserva la rúbrica, la escala y las penalizaciones (el juez
+      // necesita calificar con ellas), pero la configuración de CUALIFICACIÓN sigue
+      // reservada a la mesa de control.
+      sanitized.snapshot = { ...sanitized.snapshot };
+      delete sanitized.snapshot.qualifyingSlots;
+      delete sanitized.snapshot.qualificationRule;
+    }
+    return sanitized;
+  }
+
+  // Marcar la ronda como READY (configuración validada)
+  app.post(
+    '/api/rounds/:id/ready',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const round = markRoundReady(req.params.id, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+          attemptedPatch: req.body,
+        });
+        persistState();
+        res.json({ success: true, round, status: round.status, version: appState.version });
+      } catch (err: any) {
+        respondWithRoundError(res, err);
+      }
+    }
+  );
+
+  // Devolver la ronda a DRAFT para reeditar su configuración
+  app.post(
+    '/api/rounds/:id/draft',
+    requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const actor: ActorContext = {
+          userId: req.sessionUser!.userId,
+          userName: req.sessionUser!.name,
+          userRole: req.sessionUser!.role,
+        };
+        const round = markRoundDraft(req.params.id, appState, actor, {
+          expectedVersion: readExpectedVersion(req),
+          attemptedPatch: req.body,
+        });
+        persistState();
+        res.json({ success: true, round, status: round.status, version: appState.version });
+      } catch (err: any) {
+        respondWithRoundError(res, err);
+      }
+    }
+  );
+
+  /*
+   * CUALIFICACIÓN (Step 3F, D2) — servidor-autoritativa.
+   *
+   * GATE-A (visibilidad):
+   * - admin/superadmin: siempre.
+   * - juez: únicamente en rondas PUBLICADAS en las que forma parte del panel
+   *   efectivo. Durante la captura no se expone (evita influir en la
+   *   calificación) y nunca se expone la configuración de otras modalidades.
+   *
+   * Si la ronda ya fue publicada, el registro CONGELADO es el que manda: la
+   * republicación no recalcula en silencio (GATE-C).
+   */
+  app.get(
+    '/api/rounds/:id/qualification',
+    requireAuth as any,
+    (req: AuthenticatedRequest, res: Response) => {
+      try {
+        const round = getRoundById(req.params.id, appState);
+        if (!round) {
+          res.status(404).json({ error: `La ronda "${req.params.id}" no existe.` });
+          return;
+        }
+
+        const role = req.sessionUser!.role;
+        const isAdmin = role === 'admin' || role === 'superadmin';
+        const effectivePanel = resolveEffectiveRoundPanel(round.id, appState).panel.assignedJudgeIds;
+        const isPanelMember = effectivePanel.includes(req.sessionUser!.userId);
+
+        if (!isAdmin) {
+          if (round.status !== 'published') {
+            res.status(403).json({
+              error:
+                'La cualificación de una ronda solo está disponible para la mesa de control hasta que la ronda se publica.',
+            });
+            return;
+          }
+          if (!isPanelMember) {
+            res.status(403).json({
+              error: 'Solo los jueces del panel de esta ronda pueden consultar su cualificación.',
+            });
+            return;
+          }
+        }
+
+        const frozen = appState.qualifications?.[round.id] || null;
+        const derived = deriveRoundQualification(round, appState);
+
+        res.json({
+          roundId: round.id,
+          roundStatus: round.status,
+          frozen: Boolean(frozen),
+          /*
+           * `qualification` es SIEMPRE el registro CONGELADO (o null si la ronda
+           * aún no se publicó). La derivación viva viaja aparte, en `derived`, y
+           * solo existe mientras no hay registro congelado: así nadie puede leer
+           * un cálculo en vivo como si fuera la decisión oficial (GATE-C).
+           */
+          qualification: frozen || null,
+          derived: frozen ? null : derived || null,
+          sourceSnapshotRef:
+            (round.snapshot || appState.roundSnapshots?.[round.id])?.roundId || null,
+        });
+      } catch (err: any) {
+        res
+          .status((err as any)?.statusCode || getDomainErrorStatus(err))
+          .json({ error: err?.message || String(err) });
       }
     }
   );

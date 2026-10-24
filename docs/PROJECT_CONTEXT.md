@@ -36,6 +36,7 @@ Estos requisitos representan acuerdos arquitectónicos confirmados del sistema, 
 6. **Manejo Riguroso de Ausencias:** La ausencia de un participante no puede ser declarada de forma global ni definitiva por un único juez desde su planilla individual. Requiere un flujo con verificación y confirmación oficial autorizada (mesa de control o administrador).
 7. **Detección de Empates y Deliberación:**
    - El sistema detecta empates matemáticos con precisión de dos decimales en puestos relevantes (podio o corte de clasificación).
+   - La detección del **corte de clasificación** (cualificación / avance a la siguiente ronda) es **independiente** de la del podio: se aplica sobre el ranking canónico de la ronda y, cuando el corte cae dentro de un empate, **avanzan todos los empatados** — sin criterio secundario automático (ni técnico, ni de presencia, ni antigüedad del juez, ni orden de inscripción). La deliberación humana sigue siendo autoritativa para resolver el empate competitivo.
    - Anuncia el empate a todos los jueces asignados a la ronda.
    - Soporta procedimientos formales de deliberación: votos de conformidad/desacuerdo (`approved: boolean`), notas explicativas y chat/mensajes de debate.
    - El descarte visual de una alerta nunca altera el sentido del voto emitido por un juez.

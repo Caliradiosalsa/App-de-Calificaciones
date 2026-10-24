@@ -27,6 +27,7 @@ import {
   INITIAL_DANCERS,
   INITIAL_USERS,
 } from '../types/scoring';
+import type { Round, QualificationRecord } from '../types/domain';
 import { SyncQueue, isRejectedByConcurrency } from './syncQueue';
 import { SyncQueueItem } from './storage';
 import { findScoreIndex, resolveScoringRound } from './roundScope';
@@ -120,6 +121,57 @@ export class ScoreConflictError extends Error {
     this.name = 'ScoreConflictError';
     this.conflict = conflict;
   }
+}
+
+
+/**
+ * Conflicto de concurrencia de ronda (Step 3F, D7).
+ *
+ * Lo entrega el servidor con 409 `round_version_conflict`. El cliente NUNCA
+ * resuelve solo: muestra la versión vigente frente al intento y deja que la
+ * mesa de control decida (espejo de `ScoreConflictDialog`).
+ */
+export interface RoundVersionConflictPayload {
+  scope: 'round_version';
+  roundId: string;
+  expectedVersion: number;
+  currentVersion: number;
+  currentRound?: Round;
+  attemptedPatch?: unknown;
+}
+
+export class RoundVersionConflictError extends Error {
+  public readonly conflict: RoundVersionConflictPayload;
+
+  constructor(message: string, conflict: RoundVersionConflictPayload) {
+    super(message);
+    this.name = 'RoundVersionConflictError';
+    this.conflict = conflict;
+  }
+}
+
+/** Cualificación derivada o congelada de una ronda (Step 3F, D2). */
+export interface RoundQualificationResponse {
+  roundId: string;
+  roundStatus: string;
+  frozen: boolean;
+  qualification: QualificationRecord | null;
+  derived: {
+    configured: boolean;
+    qualifyingSlots: number;
+    qualifiedCount: number;
+    tieAtCut: boolean;
+    assignments: {
+      dancerId: string;
+      participantName: string;
+      rank: number;
+      isQualified: boolean;
+      didNotShow?: boolean;
+      finalNetScore?: number;
+      judgeCount?: number;
+    }[];
+  } | null;
+  sourceSnapshotRef: string | null;
 }
 
 interface SendQueueResult {
@@ -1705,6 +1757,228 @@ class ApiService {
       };
     }
   }
+
+  // ==========================================================================
+  // STEP 3F: ADMINISTRACIÓN DE RONDAS (ciclo de vida, panel, quórum, avance)
+  // ==========================================================================
+
+  /**
+   * Petición de mutación de ronda.
+   *
+   * Envía `expectedVersion` cuando el operador lo conoce: el servidor rechaza
+   * con 409 `round_version` un token obsoleto en lugar de sobrescribir en
+   * silencio. La UI 3F SIEMPRE lo envía.
+   */
+  private async roundRequest<T = any>(
+    method: 'GET' | 'POST' | 'PUT' | 'DELETE',
+    path: string,
+    body?: unknown,
+    expectedVersion?: number
+  ): Promise<T> {
+    const payload: Record<string, unknown> =
+      body && typeof body === 'object' ? { ...(body as Record<string, unknown>) } : {};
+    if (typeof expectedVersion === 'number') {
+      payload.expectedVersion = expectedVersion;
+    }
+
+    let res: Response;
+    try {
+      res = await fetch(path, {
+        method,
+        headers: this.getRequestHeaders(),
+        credentials: 'same-origin',
+        ...(method === 'GET' ? {} : { body: JSON.stringify(payload) }),
+      });
+    } catch {
+      this.isServerHealthy = false;
+      throw new Error('Error de conexión con el servidor');
+    }
+
+    const data: any = await res.json().catch(() => ({}));
+
+    if (!res.ok) {
+      if (data?.code === 'round_version_conflict' && data?.conflict) {
+        throw new RoundVersionConflictError(
+          data.error || 'Conflicto de concurrencia: la ronda cambió.',
+          data.conflict as RoundVersionConflictPayload
+        );
+      }
+      throw new Error(data?.error || `Error ${res.status}: no se pudo completar la operación`);
+    }
+
+    return data as T;
+  }
+
+  public async listRounds(filters?: {
+    modalityId?: string;
+    status?: string;
+    rulesetVersionId?: string;
+  }): Promise<{ rounds: Round[]; total: number }> {
+    const params = new URLSearchParams();
+    if (filters?.modalityId) params.set('modalityId', filters.modalityId);
+    if (filters?.status) params.set('status', filters.status);
+    if (filters?.rulesetVersionId) params.set('rulesetVersionId', filters.rulesetVersionId);
+    const query = params.toString();
+    return this.roundRequest('GET', `/api/rounds${query ? `?${query}` : ''}`);
+  }
+
+  public async getRound(roundId: string): Promise<Round> {
+    const data = await this.roundRequest<{ round: Round }>('GET', `/api/rounds/${roundId}`);
+    return data.round;
+  }
+
+  public async createRound(payload: {
+    modalityId: string;
+    name: string;
+    type?: string;
+    categoryId?: string;
+    sequenceOrder?: number;
+    qualifyingSlots?: number;
+    judgePanel?: { assignedJudgeIds?: string[]; quorum?: any };
+  }): Promise<Round> {
+    const data = await this.roundRequest<{ round: Round }>('POST', '/api/rounds', payload);
+    return data.round;
+  }
+
+  public async updateRound(
+    roundId: string,
+    payload: {
+      name?: string;
+      sequenceOrder?: number;
+      qualifyingSlots?: number;
+      scheduledStartTime?: string;
+      actualStartTime?: string;
+      metadata?: Record<string, unknown>;
+    },
+    expectedVersion?: number
+  ): Promise<Round> {
+    const data = await this.roundRequest<{ round: Round }>(
+      'PUT',
+      `/api/rounds/${roundId}`,
+      payload,
+      expectedVersion
+    );
+    return data.round;
+  }
+
+  public async deleteRound(roundId: string, expectedVersion?: number): Promise<void> {
+    await this.roundRequest('DELETE', `/api/rounds/${roundId}`, undefined, expectedVersion);
+  }
+
+  public async updateRoundPanel(
+    roundId: string,
+    payload: {
+      assignedJudgeIds?: string[];
+      authorizedPenaltyJudgeIds?: string[];
+      headJudgeId?: string;
+      quorum?: any;
+    },
+    expectedVersion?: number
+  ): Promise<any> {
+    const data = await this.roundRequest<{ panel: any }>(
+      'PUT',
+      `/api/rounds/${roundId}/panel`,
+      payload,
+      expectedVersion
+    );
+    return data.panel;
+  }
+
+  public async lockRoundPanel(roundId: string, expectedVersion?: number): Promise<void> {
+    await this.roundRequest('POST', `/api/rounds/${roundId}/panel/lock`, {}, expectedVersion);
+  }
+
+  public async updateRoundQuorum(
+    roundId: string,
+    quorum: { mode: string; minJudgeCount?: number; minPanelPercentage?: number },
+    expectedVersion?: number
+  ): Promise<any> {
+    const data = await this.roundRequest<{ quorum: any }>(
+      'PUT',
+      `/api/rounds/${roundId}/quorum`,
+      { quorum },
+      expectedVersion
+    );
+    return data.quorum;
+  }
+
+  public async markRoundReady(roundId: string, expectedVersion?: number): Promise<Round> {
+    const data = await this.roundRequest<{ round: Round }>(
+      'POST',
+      `/api/rounds/${roundId}/ready`,
+      {},
+      expectedVersion
+    );
+    return data.round;
+  }
+
+  public async markRoundDraft(roundId: string, expectedVersion?: number): Promise<Round> {
+    const data = await this.roundRequest<{ round: Round }>(
+      'POST',
+      `/api/rounds/${roundId}/draft`,
+      {},
+      expectedVersion
+    );
+    return data.round;
+  }
+
+  public async openRound(roundId: string, expectedVersion?: number): Promise<Round> {
+    const data = await this.roundRequest<{ round: Round }>(
+      'POST',
+      `/api/rounds/${roundId}/open`,
+      {},
+      expectedVersion
+    );
+    return data.round;
+  }
+
+  public async closeRound(
+    roundId: string,
+    payload?: { forceClose?: boolean; overrideReason?: string },
+    expectedVersion?: number
+  ): Promise<any> {
+    return this.roundRequest(
+      'POST',
+      `/api/rounds/${roundId}/close`,
+      payload || {},
+      expectedVersion
+    );
+  }
+
+  public async finalizeRound(roundId: string, expectedVersion?: number): Promise<any> {
+    return this.roundRequest('POST', `/api/rounds/${roundId}/finalize`, {}, expectedVersion);
+  }
+
+  public async reopenRound(roundId: string, reason: string, expectedVersion?: number): Promise<Round> {
+    const data = await this.roundRequest<{ round: Round }>(
+      'POST',
+      `/api/rounds/${roundId}/reopen`,
+      { reason },
+      expectedVersion
+    );
+    return data.round;
+  }
+
+  public async emergencyQuorumOverride(
+    roundId: string,
+    reason: string,
+    expectedVersion?: number
+  ): Promise<any> {
+    return this.roundRequest(
+      'POST',
+      `/api/rounds/${roundId}/emergency-quorum-override`,
+      { reason },
+      expectedVersion
+    );
+  }
+
+  public async getRoundQualification(roundId: string): Promise<RoundQualificationResponse> {
+    return this.roundRequest<RoundQualificationResponse>(
+      'GET',
+      `/api/rounds/${roundId}/qualification`
+    );
+  }
+
 }
 
 export { ApiService };

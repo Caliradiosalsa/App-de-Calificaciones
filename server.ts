@@ -148,7 +148,9 @@ import {
   beginScoring,
   enterDeliberation,
   exitDeliberation,
-  computeRoundCanonicalResults,
+  computeRoundMaterialProjection,
+  evaluateRoundDeliberationRequirement,
+  getTieResolutionRecord,
   deriveRoundQualification,
   computeQualificationDrift,
   freezeRoundQualification,
@@ -166,6 +168,13 @@ import {
   isScoreInRound,
   resolveScoringRound,
 } from './src/services/roundScope.ts';
+import {
+  computeResultSignature,
+  isResolutionApplicableToTieGroups,
+  normalizeTieResolutionRecord,
+  withSupersededStatus,
+} from './src/services/tieResolutionIntegrity.ts';
+import { resolveRoundAdditionalMedalists as resolveFrozenAwardedScope } from './src/utils/roundMedalScope.ts';
 import {
   migrateJsonToSqlite,
   verifySqliteDatabase,
@@ -684,8 +693,26 @@ export function appendAuditEntry(
   return full;
 }
 
-export interface CreateAppOptions {
-  dbPath?: string;
+/**
+ * Normaliza el mapa completo de resoluciones de empate (Step 3I, §24).
+ *
+ * Se aplica a entradas NO confiables (backup restaurado, proyección SQLite) para que
+ * un registro malformado nunca llegue al estado servido. Fail-closed: lo que no es un
+ * objeto válido se descarta; lo que sí lo es se conserva con sus campos saneados.
+ */
+export function normalizeTieResolutionsMap(
+  raw: unknown
+): Record<string, any> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const output: Record<string, any> = {};
+  for (const [key, record] of Object.entries(raw as Record<string, unknown>)) {
+    const normalized = normalizeTieResolutionRecord(record);
+    if (normalized) output[key] = normalized;
+  }
+  return output;
+}
+
+export interface CreateAppOptions {  dbPath?: string;
   inMemory?: boolean;
   isProduction?: boolean;
   skipDemoSeed?: boolean;
@@ -948,9 +975,39 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       ...cleanState,
       // GATE-A: la configuración de rondas se entrega completa a la mesa de control y
       // recortada a los jueces (cupos de clasificación, metadatos, quórum, versión).
-      rounds: (appState.rounds || []).map((r) =>
-        sanitizeRoundForRole(r, role || 'judge', resolveRoundAdditionalMedalists(r, appState.categories, appState.roundSnapshots))
-      ),
+      rounds: (appState.rounds || []).map((r) => {
+        const sanitized = sanitizeRoundForRole(
+          r,
+          role || 'judge',
+          resolveRoundAdditionalMedalists(r, appState.categories, appState.roundSnapshots)
+        );
+        /*
+         * Step 3I (§22 / AC-3I-19): validez DERIVADA de la resolución, para que la UI
+         * no tenga que confiar en el `status` persistido (que sólo cambia en los tres
+         * puntos durables). Un registro `active` cuya firma ya no coincide se reporta
+         * como no válido sin filtrar la firma ni el corte de clasificación.
+         *
+         * Sólo se calcula cuando la ronda TIENE un registro: es el único caso en que el
+         * cliente no puede deducir la respuesta, y evita recalcular la proyección
+         * material de todas las rondas en cada lectura de estado.
+         */
+        try {
+          if (!getTieResolutionRecord(r, appState)) return sanitized;
+          const requirement = evaluateRoundDeliberationRequirement(r, appState);
+          return {
+            ...sanitized,
+            deliberation: {
+              required: requirement.required,
+              hasDebateTies: requirement.hasDebateTies,
+              resolutionRecorded: requirement.resolutionRecorded,
+              resolutionStatus: requirement.resolutionStatus,
+              resolutionValid: requirement.resolutionValid,
+            },
+          };
+        } catch {
+          return sanitized;
+        }
+      }),
       /*
        * El mapa de snapshots ALSO se recorta: sin esto, el snapshot completo
        * (rúbrica, escala, penalizaciones, cuórum congelado, cupos, regla de corte y
@@ -993,6 +1050,11 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         judgeIndex: u.judgeIndex,
       })),
       dismissedDebateVoteIds: appState.dismissedDebateVoteIds || [],
+      /*
+       * Step 3I (GATE-C): las resoluciones de empate se recortan por rol. El binding
+       * transporta la firma material, que incluye el corte de clasificación.
+       */
+      tieResolutions: sanitizeTieResolutionsForRole(appState.tieResolutions, role || 'judge'),
     };
   }
 
@@ -3037,6 +3099,22 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       // `type: 'final'` sintético de la migración no enmascara la modalidad).
       const effectiveRoundType = resolveEffectiveRoundType(selectedRound, modality, appState.rounds);
 
+      /*
+       * Step 3I (ADR-3I-005): una ronda PUBLICADA solo se re-oficializa reabriéndola.
+       * Antes un juez del panel podía reemplazar la resolución sobre un resultado ya
+       * publicado y cambiar el orden del podio oficial sin reapertura ni intervención
+       * de la mesa, es decir sin ningún acto formal que retirase el resultado anterior.
+       */
+      if (selectedRound && selectedRound.status === 'published') {
+        res.status(409).json({
+          error:
+            'No se puede registrar ni reemplazar una resolución de empate en una ronda publicada. Reabra la ronda para volver a deliberar.',
+          code: 'round_not_mutable',
+          conflict: { scope: 'tie_resolution', roundId: selectedRound.id, roundStatus: 'published' },
+        });
+        return;
+      }
+
       // 3. Reject if roundType is not explicitly configured or not 'final'
       if (!effectiveRoundType) {
         res.status(400).json({
@@ -3192,13 +3270,32 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         return;
       }
 
+      /*
+       * Step 3I (AC-3I-07/08): la resolución debe ser APLICABLE grupo por grupo.
+       * Validar solo la unión permitía una permutación cruzada entre dos empates
+       * distintos: pasaba la validación, el motor no la aplicaba y la ronda se
+       * publicaba con los empates duplicados sin resolver.
+       */
+      const tieGroupsForApplication = relevantTies.map((tie) => ({
+        participantIds: [...(tie.participantIds || [])],
+        ranks: [...(tie.ranks || [])].map((rank) => Number(rank)),
+        scope: String(tie.scope ?? ''),
+      }));
+      if (!isResolutionApplicableToTieGroups(resolution.resolvedRanking, tieGroupsForApplication)) {
+        res.status(400).json({
+          error:
+            'Cada empate detectado debe quedar cubierto completo y con sus puestos exactos. Una permutación cruzada entre empates distintos no se puede aplicar.',
+        });
+        return;
+      }
+
       if (!appState.tieResolutions) {
         appState.tieResolutions = {};
       }
 
       // F-04: una resolución oficial no se reemplaza en silencio. Si ya existe, el
       // llamador debe declarar explícitamente qué versión está reemplazando.
-      const existingResolution = appState.tieResolutions[resolutionKey];
+      const existingResolution = normalizeTieResolutionRecord(appState.tieResolutions[resolutionKey]);
       if (existingResolution) {
         const expectedResolvedAt = (resolution as any).expectedResolvedAt;
         if (
@@ -3211,12 +3308,28 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
             conflict: {
               scope: 'tie_resolution',
               roundKey: resolutionKey,
-              currentResolution: existingResolution,
+              currentResolution: isAdminRole(currentUser.role)
+                ? existingResolution
+                : stripTieResolutionPrivileges(existingResolution as Record<string, any>),
             },
           });
           return;
         }
       }
+
+      /*
+       * Step 3I (§12/§13): la resolución se vincula a la identidad MATERIAL del
+       * resultado sobre el que se delibera. Sin ese vínculo, una corrección posterior
+       * permitía publicar un empate distinto con la autorización vieja (F-01).
+       *
+       * La proyección se calcula SIN aplicar la resolución (invariante anti-recursión):
+       * describe el resultado matemático que el jurado tuvo delante.
+       */
+      const projection = selectedRound
+        ? computeRoundMaterialProjection(selectedRound, appState)
+        : undefined;
+      const resultSignature = projection ? computeResultSignature(projection) : undefined;
+      const recordedAt = new Date().toISOString();
 
       const recordedResolution = {
         ...(selectedRound ? { roundId: selectedRound.id } : {}),
@@ -3224,12 +3337,71 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         participatingJudgeIds: resolution.participatingJudgeIds,
         resolvedRanking: resolution.resolvedRanking,
         justificationNotes: resolution.justificationNotes.trim(),
-        resolvedAt: new Date().toISOString(),
+        resolvedAt: recordedAt,
         recordedByUserId: currentUser.userId,
+        status: 'active' as const,
+        ...(resultSignature && projection
+          ? {
+              resultBinding: {
+                resultSignature,
+                roundVersion: typeof selectedRound?.version === 'number' ? selectedRound.version : 0,
+                snapshotRef: projection.snapshotRef,
+                tieSet: projection.debateTieGroups,
+                projection: projection as unknown as Record<string, unknown>,
+              },
+            }
+          : {}),
         ...(existingResolution ? { supersedesResolvedAt: existingResolution.resolvedAt } : {}),
+        /*
+         * Historial append-only (§15): el registro saliente se conserva íntegro con su
+         * estado terminal. Si ya estaba terminal, conserva su motivo (no se reescribe);
+         * si estaba activo, la supersesión es por REEMPLAZO, así que no se le inventa
+         * un motivo material.
+         */
+        ...(existingResolution
+          ? {
+              history: [
+                ...(Array.isArray((existingResolution as any).history)
+                  ? ((existingResolution as any).history as any[])
+                  : []),
+                existingResolution.status === 'superseded' ||
+                existingResolution.status === 'invalidated'
+                  ? { ...existingResolution, history: undefined }
+                  : {
+                      ...withSupersededStatus(
+                        existingResolution as any,
+                        undefined,
+                        recordedAt,
+                        recordedAt
+                      ),
+                      history: undefined,
+                    },
+              ],
+            }
+          : {}),
       };
 
       appState.tieResolutions[resolutionKey] = recordedResolution;
+
+      if (existingResolution) {
+        appendAuditEntry(appState, {
+          ...(selectedRound ? { roundId: selectedRound.id } : {}),
+          userId: currentUser.userId,
+          userName: currentUser.name,
+          userRole: currentUser.role,
+          action: 'tie_resolution_superseded',
+          details: `Resolución de empate anterior reemplazada en ${resolutionKey} por ${currentUser.name}.`,
+          previousValue: {
+            resolvedAt: existingResolution.resolvedAt,
+            status: (existingResolution as any).status ?? 'active',
+          },
+          newValue: {
+            resolvedAt: recordedResolution.resolvedAt,
+            status: 'active',
+            resultSignature: resultSignature ?? null,
+          },
+        });
+      }
 
       /*
        * Step 3F (D10/ADR-3F-010 (iv)): la ronda sale de `deliberating` cuando la
@@ -3260,7 +3432,19 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       appState.version = (appState.version || 0) + 1;
       persistState();
 
-      res.json({ success: true, version: appState.version, resolution: recordedResolution });
+      /*
+       * Step 3I (§25 / GATE-C): la respuesta de escritura también es una proyección.
+       * El registro contiene el binding con la firma material (que transporta el corte
+       * de clasificación). Un juez no puede recibirlo por aquí aunque /api/state lo
+       * recorte.
+       */
+      res.json({
+        success: true,
+        version: appState.version,
+        resolution: isAdminRole(currentUser.role)
+          ? recordedResolution
+          : stripTieResolutionPrivileges(recordedResolution as Record<string, any>),
+      });
     }
   );
 
@@ -4747,8 +4931,60 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
     '/api/admin/reset',
     requireAuth as any,
     requireRole('superadmin') as any,
-    (req: Request, res: Response) => {
-      const { keepConfig = false } = req.body || {};
+    (req: AuthenticatedRequest, res: Response) => {
+      /*
+       * Step 3I — F-04 / HG-3I-02 (AC-3I-17/18).
+       *
+       * Antes el reset vaciaba las calificaciones sin tocar rondas, snapshots,
+       * cualificaciones ni resoluciones de empate, y sin dejar auditoría: quedaban
+       * rondas publicadas con resultado congelado y CERO notas, es decir un acta
+       * oficial no reproducible, y empates "resueltos" sin sujeto.
+       *
+       * Política aprobada (no es un rediseño):
+       * - nunca se borran artifacts de ronda (rounds/snapshots/qualifications/
+       *   qualificationHistory/tieResolutions): se preservan siempre;
+       * - si el reset dejaría una ronda oficializada sin notas se rechaza con 409;
+       * - `forceReset` + motivo (≥10) lo permite, dejando constancia explícita;
+       * - toda ejecución queda auditada.
+       */
+      const { keepConfig = false, forceReset = false, reason } = req.body || {};
+      const normalizedReason = typeof reason === 'string' ? reason.trim() : '';
+
+      const affectedRounds = (appState.rounds || [])
+        .filter((round: any) => {
+          if (round?.status !== 'closed' && round?.status !== 'published') return false;
+          return (appState.scores || []).some(
+            (score: any) =>
+              score?.roundId === round.id ||
+              (!score?.roundId && isLegacyDefaultRound(round, appState.rounds))
+          );
+        })
+        .map((round: any) => ({ roundId: round.id, name: round.name, status: round.status }));
+
+      if (affectedRounds.length > 0 && !forceReset) {
+        res.status(409).json({
+          error:
+            'El reset eliminaría las calificaciones de rondas ya oficializadas y dejaría resultados publicados sin acta reproducible. Confirme con forceReset y un motivo formal para continuar.',
+          code: 'reset_finality',
+          conflict: {
+            scope: 'reset_finality',
+            affectedRounds,
+          },
+        });
+        return;
+      }
+
+      if (forceReset && normalizedReason.length < 10) {
+        res.status(400).json({
+          error:
+            'El reset forzado requiere un motivo formal de al menos 10 caracteres. Quedará registrado en la auditoría.',
+          code: 'reset_reason_required',
+        });
+        return;
+      }
+
+      const removedScoreCount = (appState.scores || []).length;
+
       if (keepConfig) {
         appState.scores = [];
         appState.podiumVotes = [];
@@ -4765,9 +5001,38 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         appState.judgeActiveDancers = {};
         appState.dismissedDebateVoteIds = [];
       }
+
+      appendAuditEntry(appState, {
+        userId: req.sessionUser!.userId,
+        userName: req.sessionUser!.name,
+        userRole: req.sessionUser!.role,
+        action: 'admin_reset',
+        details:
+          `Reset administrativo de la base de datos (${keepConfig ? 'conservando configuración' : 'restablecimiento total'}). ` +
+          `${removedScoreCount} calificación(es) eliminada(s). ` +
+          `Rondas oficializadas afectadas: ${affectedRounds.length}` +
+          `${affectedRounds.length > 0 ? ` (forzado: ${normalizedReason})` : ''}.`,
+        previousValue: { removedScoreCount, affectedRounds },
+        newValue: {
+          keepConfig,
+          forceReset: Boolean(forceReset),
+          reason: normalizedReason || undefined,
+          preservedArtifacts: {
+            rounds: (appState.rounds || []).length,
+            qualifications: Object.keys(appState.qualifications || {}).length,
+            tieResolutions: Object.keys(appState.tieResolutions || {}).length,
+          },
+        },
+      });
+
       appState.version = (appState.version || 0) + 1;
       persistState();
-      res.json({ success: true, version: appState.version });
+      res.json({
+        success: true,
+        version: appState.version,
+        forced: Boolean(forceReset) && affectedRounds.length > 0,
+        affectedRounds,
+      });
     }
   );
 
@@ -5304,6 +5569,13 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
 
       appState = {
         ...migrated,
+        /*
+         * Step 3I (§24): un respaldo externo es una fuente NO autenticada. Las
+         * resoluciones de empate se normalizan fail-closed antes de entrar en memoria,
+         * de modo que un `status` inventado, un binding malformado o un historial que no
+         * es array no lleguen nunca al estado servido.
+         */
+        tieResolutions: normalizeTieResolutionsMap((migrated as any).tieResolutions),
         version: (incoming.version || appState.version || 0) + 1,
       };
 
@@ -6914,12 +7186,28 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       return;
     }
     if (err instanceof RoundDeliberationRequiredError) {
+      /*
+       * Step 3I (§18/§26): cuando el rechazo se debe a una resolución OBSOLETA, el
+       * motor ya marcó el registro y escribió la auditoría en memoria. Sin persistir
+       * aquí, ese `INVALIDATED` y su motivo se perderían al reiniciar (mismo patrón
+       * que `version_conflict`).
+       */
+      try {
+        persistState();
+      } catch (persistError) {
+        console.error('No se pudo persistir la auditoría de deliberación requerida:', persistError);
+      }
       res.status(409).json({
         error: err.message,
         code: 'round_deliberation_required',
         requiresDeliberation: true,
         roundId: err.details.roundId,
         roundName: err.details.roundName,
+        ...(err.details.reason ? { reason: err.details.reason } : {}),
+        ...(typeof err.details.roundVersion === 'number'
+          ? { roundVersion: err.details.roundVersion }
+          : {}),
+        ...(err.details.resolutionStatus ? { resolutionStatus: err.details.resolutionStatus } : {}),
       });
       return;
     }
@@ -7462,6 +7750,57 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
   }
 
   /**
+   * Step 3I (§25 / AC-3I-11/20): frontera de información de las resoluciones de empate.
+   *
+   * `getPublicState` sirve el estado completo a todo el mundo, así que `tieResolutions`
+   * llegaba al juez con todos sus campos. Con 3I ese registro incluye el binding y su
+   * `projection`, que contiene el corte de clasificación (`qualifiedParticipantIds`),
+   * información que Step 3F oculta explícitamente al juez (GATE-C).
+   *
+   * El juez conserva lo que su pantalla necesita para deliberar y para saber si la
+   * resolución sigue vigente: método, jueces participantes, puestos asignados,
+   * justificación, autor, fecha y `status`. Se eliminan binding, firma, snapshotRef,
+   * proyección y motivo de invalidación.
+   */
+  function sanitizeTieResolutionsForRole(
+    resolutions: Record<string, any> | undefined,
+    role: string
+  ): Record<string, any> | undefined {
+    if (!resolutions) return resolutions;
+    if (isAdminRole(role)) return resolutions;
+
+    const output: Record<string, any> = {};
+    for (const [key, raw] of Object.entries(resolutions)) {
+      const normalized = normalizeTieResolutionRecord(raw) as Record<string, any> | undefined;
+      if (!normalized) continue;
+      output[key] = stripTieResolutionPrivileges(normalized);
+    }
+    return output;
+  }
+
+  function stripTieResolutionPrivileges(record: Record<string, any>): Record<string, any> {
+    const {
+      resultBinding,
+      invalidatedReason,
+      invalidatedAt,
+      supersededByResolvedAt,
+      history,
+      ...rest
+    } = record;
+    void resultBinding;
+    void invalidatedReason;
+    void invalidatedAt;
+    void supersededByResolvedAt;
+    const cleaned: Record<string, any> = { ...rest };
+    if (Array.isArray(history)) {
+      cleaned.history = history
+        .filter((entry: any) => entry && typeof entry === 'object' && !Array.isArray(entry))
+        .map((entry: any) => stripTieResolutionPrivileges(entry));
+    }
+    return cleaned;
+  }
+
+  /**
    * Perfil de visibilidad de una ronda (Step 3G, ADR-3G-002/015).
    *
    * Se OCULTA la configuración de la mesa de control: cuórum, cupos de
@@ -7518,35 +7857,18 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
   }
 
   /**
-   * Ámbito de puestos premiados efectivo de una ronda, con la MISMA jerarquía que
-   * usa `roundResults` (snapshot → modalidad → categoría → 0). Se calcula ANTES de
-   * recortar el snapshot para poder derivar `medalScope` sin exponer la configuración.
+   * Ámbito de puestos premiados efectivo de una ronda (Step 3I — W3/F-02).
+   *
+   * Delegación a `src/utils/roundMedalScope.ts`: la MISMA función la usa el cliente
+   * (exportación y preview administrativos). Antes vivía sólo aquí, así que el cliente
+   * caía a la configuración VIVA y el acta podía discrepar del resultado oficial.
    */
   function resolveRoundAdditionalMedalists(
     round: any,
     categories: any[],
     roundSnapshots?: Record<string, any>
   ): number | undefined {
-    if (!round) return undefined;
-    /*
-     * Step 3H: el snapshot puede vivir embebido en la ronda O en el mapa
-     * `state.roundSnapshots`. El motor canónico los acepta ambos
-     * (`round.snapshot || state.roundSnapshots[round.id]`); leer solo el embebido
-     * provocaba que el desempate y el gate de cierre discreparan cuando el snapshot
-     * solo estaba en el mapa.
-     */
-    const snapshot = round?.snapshot || roundSnapshots?.[round.id];
-    const snapshotValue = snapshot?.additionalMedalists;
-    if (typeof snapshotValue === 'number' && Number.isFinite(snapshotValue)) return snapshotValue;
-    const cats = Array.isArray(categories) ? categories : [];
-    const category =
-      cats.find((c: any) => c.id === round.categoryId) ||
-      cats.find((c: any) => (c.modalities || []).some((m: any) => m.id === round.modalityId));
-    if (!category) return undefined;
-    const modality = (category.modalities || []).find((m: any) => m.id === round.modalityId);
-    if (modality && typeof modality.additionalMedalists === 'number') return modality.additionalMedalists;
-    if (typeof category.additionalMedalists === 'number') return category.additionalMedalists;
-    return 0;
+    return resolveFrozenAwardedScope(round, categories, roundSnapshots);
   }
 
   /**

@@ -56,6 +56,11 @@ export type {
   UpdateQuorumPayload,
   CloseRoundPayload,
   EmergencyQuorumOverridePayload,
+  TieResolutionRecord,
+  TieResolutionStatus,
+  TieResolutionInvalidationReason,
+  TieResolutionBindingRecord,
+  TieResolutionBindingTieGroup,
 } from './domain.ts';
 
 import type {
@@ -72,6 +77,7 @@ import type {
   RoundJudgePanel,
   QualificationRule,
   QualificationRecord,
+  TieResolutionRecord,
 } from './domain.ts';
 
 /** Identificador canónico del reglamento v1 sintetizado para compatibilidad legacy */
@@ -298,20 +304,6 @@ export interface JudgeActivePresence {
   modalityId: string;
   roundId?: string;
   timestamp: string;
-}
-
-export interface TieResolutionRecord {
-  roundId?: string;
-  method: 'jury_deliberation' | 'tie_breaker_round';
-  participatingJudgeIds: string[];
-  resolvedRanking: {
-    participantId: string;
-    assignedRank: number;
-    notes?: string;
-  }[];
-  justificationNotes: string;
-  resolvedAt: string;
-  recordedByUserId: string;
 }
 
 export interface CompetitionSettings {

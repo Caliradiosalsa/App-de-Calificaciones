@@ -21,6 +21,8 @@ import type {
   ExportParticipantResultRecord,
 } from '../types/exportContracts';
 import { calculateSelectedRoundResults, RoundResultsSummary } from '../utils/roundResults';
+import { resolveRoundAdditionalMedalists, hasFrozenAwardedScope } from '../utils/roundMedalScope';
+import { isTieResolutionAuthoritative } from '../utils/tieResolutionApplicability';
 import { isLegacyDefaultRound } from '../services/roundScope';
 import { resolvePanelForModalityFromRounds } from '../services/judgePanelEngine';
 import {
@@ -249,6 +251,11 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
       round?: Round
     ): RoundResultsSummary => {
       const roundKey = `${cat.id}_${mod.id}`;
+      const storedResolution =
+        (round ? tieResolutions?.[round.id] : undefined) ||
+        (!round || isLegacyDefaultRound(round, rounds)
+          ? tieResolutions?.[roundKey]
+          : undefined);
       return calculateSelectedRoundResults({
         category: cat,
         modality: mod,
@@ -257,11 +264,17 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
         competition,
         round,
         judgePanel: resolvePanelForModalityFromRounds(mod.id, rounds, round?.id, roundSnapshots),
+        /* Step 3I: una resolución revocada no se aplica como si estuviera vigente. */
         tieResolution:
-          (round ? tieResolutions?.[round.id] : undefined) ||
-          (!round || isLegacyDefaultRound(round, rounds)
-            ? tieResolutions?.[roundKey]
-            : undefined),
+          storedResolution && isTieResolutionAuthoritative(storedResolution, round)
+            ? storedResolution
+            : undefined,
+        /*
+         * Step 3I — F-02 (AC-3I-13/16): ámbito premiado CONGELADO. Sin este dato el
+         * motor caía a la configuración viva y el acta podía etiquetar reconocimientos
+         * con un ámbito distinto del resultado oficial publicado.
+         */
+        additionalMedalists: resolveRoundAdditionalMedalists(round, categories, roundSnapshots),
         options: {
           applyTieResolution: applyTieResolutions,
           includeUnassignedScoresIfNoPanel: true, // Para administradores en exportación
@@ -695,6 +708,21 @@ export const ResultsExportCenter: React.FC<ResultsExportCenterProps> = ({
                   </span>
                 )}
               </div>
+
+              {/*
+                Step 3I — AC-3I-16: si la ronda no tiene configuración congelada, el
+                preview usa la configuración VIVA. Debe declararse, no silenciarse.
+              */}
+              {selectedRound && !hasFrozenAwardedScope(selectedRound, roundSnapshots) && (
+                <div
+                  role="status"
+                  className="p-3 rounded-xl bg-amber-950/30 border border-amber-800/40 text-xs text-amber-200 leading-relaxed"
+                >
+                  <strong className="text-amber-300">Sin configuración congelada:</strong> esta
+                  ronda no tiene snapshot de premios. El acta usa la configuración vigente de la
+                  modalidad, que puede diferir de un resultado histórico.
+                </div>
+              )}
             </div>
 
             {/* Columna Derecha: Selección de Formato */}

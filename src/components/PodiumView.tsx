@@ -25,6 +25,10 @@ import {
   TieDetectionResult,
 } from '../utils/scoringCalculations';
 import { calculateSelectedRoundResults } from '../utils/roundResults';
+import {
+  isTieResolutionAuthoritative,
+  describeRevokedTieResolution,
+} from '../utils/tieResolutionApplicability';
 import { sanitizeFilename, getExportPositionLabel } from '../utils/exportFormatter';
 import {
   Award,
@@ -170,11 +174,24 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
   );
   const assignedJudgeIds = effectiveJudgePanel;
   const hasAssignedPanel = Array.isArray(assignedJudgeIds) && assignedJudgeIds.length > 0;
-  const currentTieResolution =
+  const storedTieResolution =
     tieResolutions?.[selectedRound?.id || ''] ||
     (!selectedRound || isLegacyDefaultRound(selectedRound, rounds)
       ? tieResolutions?.[roundKey]
       : undefined);
+  /*
+   * Step 3I (AC-3I-15/19): una resolución SUPERSEEDED o INVALIDATED ya no autoriza.
+   * No puede tratarse como vigente ni aplicarse al ranking; el empate vuelve a estar
+   * pendiente de deliberación humana. El motor además descarta entradas cuyo
+   * participante o puesto no pertenezcan al empate actual (defensa en profundidad).
+   */
+  const isStoredTieResolutionAuthoritative = isTieResolutionAuthoritative(
+    storedTieResolution,
+    selectedRound
+  );
+  const currentTieResolution = isStoredTieResolutionAuthoritative ? storedTieResolution : undefined;
+  const hasRevokedTieResolution = Boolean(storedTieResolution) && !isStoredTieResolutionAuthoritative;
+  const revokedTieResolutionReason = describeRevokedTieResolution(storedTieResolution, selectedRound);
 
   // Motor canónico de resultados de ronda y podio (FOUNDATION-001)
   const roundResultsSummary = useMemo(() => {
@@ -466,7 +483,11 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
       recordedByUserId: currentUser.id,
       // P1-10: al re-resolver, el cliente declara qué versión vio. El servidor rechaza el
       // reemplazo silencioso si hay otra resolución vigente.
-      expectedResolvedAt: currentTieResolution?.resolvedAt,
+      //
+      // Step 3I: tras una reapertura la resolución queda SUPERSEDED (histórica) y el
+      // juez debe poder registrar una nueva. Se declara la versión realmente almacenada,
+      // no la "aplicable": si no, el servidor rechazaría el reemplazo por falta de token.
+      expectedResolvedAt: (storedTieResolution as any)?.resolvedAt,
     };
 
     setResolutionError(null);
@@ -758,6 +779,28 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
             <p className="text-xs text-slate-400 mt-0.5">
               Usted está autenticado como juez ({currentUser.name}), pero no forma parte del panel asignado para calificar esta ronda.
             </p>
+          </div>
+        </div>
+      )}
+
+      {/* Step 3I: resolución revocada por reapertura o por resultado cambiado */}
+      {hasRevokedTieResolution && (
+        <div className="mb-6 p-4 sm:p-5 rounded-2xl bg-slate-900 border-2 border-amber-600/60">
+          <div className="flex items-start gap-3">
+            <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-300 flex items-center justify-center shrink-0 border border-amber-500/40">
+              <Scale className="w-6 h-6" />
+            </div>
+            <div className="flex-1">
+              <span className="text-xs font-black uppercase tracking-widest text-amber-300 block">
+                Resolución Anterior No Vigente
+              </span>
+              <p className="text-xs sm:text-sm text-slate-200 mt-1 leading-relaxed">
+                La resolución de empate registrada{' '}
+                {revokedTieResolutionReason || 'ya no corresponde al resultado vigente'}. No se
+                aplica al ranking oficial y no autoriza la publicación. Se requiere una nueva
+                deliberación humana para el empate vigente.
+              </p>
+            </div>
           </div>
         </div>
       )}

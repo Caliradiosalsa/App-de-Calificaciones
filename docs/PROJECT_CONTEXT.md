@@ -40,6 +40,21 @@ Estos requisitos representan acuerdos arquitectónicos confirmados del sistema, 
    - Anuncia el empate a todos los jueces asignados a la ronda.
    - Soporta procedimientos formales de deliberación: votos de conformidad/desacuerdo (`approved: boolean`), notas explicativas y chat/mensajes de debate.
    - El descarte visual de una alerta nunca altera el sentido del voto emitido por un juez.
+   - **Validez de la resolución humana (Step 3I, B-2 aprobada por el operador):** una resolución
+     de empate sólo autoriza el resultado sobre el que se deliberó. Se vincula a una **firma
+     material** del resultado (`roundId`, snapshot, tipo de ronda, ámbito premiado, podio y
+     reconocimientos entregados, grupos de empate y corte de clasificación), calculada **sin**
+     aplicar la propia resolución. Si una corrección de notas, penalización, participación o
+     clasificación cambia esa firma, la resolución queda `INVALIDATED` y no puede publicar; el
+     jurado debe deliberar de nuevo. Los registros no se borran: pasan a `SUPERSEDED` o
+     `INVALIDATED` con su motivo y su historial.
+   - **Reapertura:** siempre retira la autorización vigente, aunque el resultado vuelva a ser
+     idéntico después; se exige una nueva deliberación. La publicación anterior, la cualificación
+     congelada y la resolución quedan en historiales append-only.
+   - **Indulto legacy:** sólo aplica a rondas heredadas que nunca fueron abiertas ni reabiertas
+     bajo el ciclo moderno (sin snapshot y sin historial de publicaciones). Un registro anterior a
+     Step 3I sin vínculo material autoriza únicamente si coincide exactamente con el empate
+     vigente; si no, se invalida.
 8. **Seguridad y Control de Acceso en el Servidor:**
    - Roles definidos: `superadmin`, `admin`, `judge`.
    - Autenticación segura en el servidor mediante cookies HttpOnly de sesión única (`danza_session`), sin exponer hashes ni tokens en respuestas JSON.

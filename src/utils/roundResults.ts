@@ -322,14 +322,47 @@ export function calculateRoundResults(input: CalculateRoundResultsInput): RoundR
   let tieResolutionApplied = false;
 
   if (applyTieResolution && tieResolution && Array.isArray(tieResolution.resolvedRanking)) {
-    for (const r of tieResolution.resolvedRanking) {
-      if (r.participantId && typeof r.assignedRank === 'number') {
-        resolvedRankMap.set(r.participantId, r.assignedRank);
+    /*
+     * Step 3I (AC-3I-07): defensa en profundidad, POR GRUPO y sin aplicación parcial.
+     *
+     * Un empate de debate se resuelve completo: se aplican los puestos del grupo sólo
+     * si la resolución cubre TODOS sus participantes y sus puestos coinciden
+     * exactamente con los del grupo. Antes se aplicaba a ciegas: una resolución vieja
+     * escribía rangos sobre participantes que ya no estaban empatados (o sobre otro
+     * empate) y el resultado publicado mentía.
+     *
+     * Se evalúa grupo por grupo para que una ronda con DOS empates de debate
+     * (p. ej. 1–2 y 4–5) aplique ambos, que es lo que el endpoint acepta.
+     */
+    const detectedTies = Array.isArray(tieDetectionResult.ties) ? tieDetectionResult.ties : [];
+    const resolvedEntries = tieResolution.resolvedRanking.filter(
+      (entry) => entry && typeof entry.participantId === 'string' && typeof entry.assignedRank === 'number'
+    );
+
+    for (const tie of detectedTies) {
+      const tieParticipantIds = Array.isArray(tie.participantIds) ? tie.participantIds : [];
+      const groupEntries = resolvedEntries.filter((entry) => tieParticipantIds.includes(entry.participantId));
+      if (groupEntries.length === 0) continue;
+
+      const coveredParticipantIds = new Set(groupEntries.map((entry) => entry.participantId));
+      if (coveredParticipantIds.size !== tieParticipantIds.length) continue;
+
+      const tieRanks = (Array.isArray(tie.ranks) ? tie.ranks : [])
+        .map((rank: number) => Number(rank))
+        .sort((a: number, b: number) => a - b);
+      const groupRanks = groupEntries
+        .map((entry) => Number(entry.assignedRank))
+        .sort((a: number, b: number) => a - b);
+      const ranksMatch =
+        groupRanks.length === tieRanks.length && groupRanks.every((rank, index) => rank === tieRanks[index]);
+      if (!ranksMatch) continue;
+
+      for (const entry of groupEntries) {
+        resolvedRankMap.set(entry.participantId, entry.assignedRank);
       }
     }
-    if (resolvedRankMap.size > 0) {
-      tieResolutionApplied = true;
-    }
+
+    tieResolutionApplied = resolvedRankMap.size > 0;
   }
 
   // Asignar rangos, banderas de podio y empates

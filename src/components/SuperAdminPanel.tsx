@@ -16,6 +16,7 @@ import {
   isDancerOfficiallyAbsent,
   MAX_SUPPORTED_SCORE,
 } from '../types/scoring';
+import { isTieResolutionAuthoritative } from '../utils/tieResolutionApplicability';
 import {
   formatScore,
   parseFlexibleDecimal,
@@ -24,6 +25,7 @@ import {
 } from '../utils/numberParser';
 import { buildCsvContent, sanitizeFilename, getExportPositionLabel } from '../utils/exportFormatter';
 import { calculateRoundResults } from '../utils/roundResults';
+import { resolveRoundAdditionalMedalists } from '../utils/roundMedalScope';
 import { resolveEffectiveRoundPanel } from '../services/judgePanelEngine';
 import { isLegacyDefaultRound } from '../services/roundScope';
 import type { Round } from '../types/domain';
@@ -66,7 +68,11 @@ interface SuperAdminPanelProps {
   }) => Promise<{ success: boolean; user?: User; initialPassword?: string; error?: string }>;
   onUpdateScore: (scoreId: string, updates: Partial<ScoreSubmission>) => Promise<void>;
   onDeleteScore: (scoreId: string) => Promise<void>;
-  onResetDatabase: (options: { keepConfig?: boolean }) => Promise<void>;
+  onResetDatabase: (options: {
+    keepConfig?: boolean;
+    forceReset?: boolean;
+    reason?: string;
+  }) => Promise<{ forced: boolean; affectedRounds: Array<{ roundId: string; name: string; status: string }> }>;
   onRestoreBackup: (state: AppDatabaseState) => Promise<void>;
   onUpdateCompetition?: (settings: CompetitionSettings) => Promise<CompetitionSettings | void>;
   onOpenExportCenter?: () => void;
@@ -114,6 +120,68 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
   const [editUserName, setEditUserName] = useState('');
   const [editUserUsername, setEditUserUsername] = useState('');
   const [editUserPassword, setEditUserPassword] = useState('');
+
+  /*
+   * Step 3I — F-04 (AC-3I-18): aviso del reset. El servidor puede rechazar la
+   * operación con `409 reset_finality` cuando dejaría rondas oficializadas sin notas;
+   * antes ese rechazo se perdía y la mesa creía que el reset había funcionado.
+   */
+  const [resetNotice, setResetNotice] = useState<{ tone: 'info' | 'error'; message: string } | null>(
+    null
+  );
+
+  const handleResetDatabase = async (options: { keepConfig?: boolean }) => {
+    setResetNotice(null);
+    try {
+      const result = await onResetDatabase(options);
+      setResetNotice({
+        tone: 'info',
+        message: result.forced
+          ? `Reset forzado ejecutado. Rondas oficializadas afectadas: ${result.affectedRounds.length}. Las actas anteriores quedan en el historial.`
+          : 'Reset ejecutado. Se conservaron rondas, cualificaciones y resoluciones de empate.',
+      });
+    } catch (error: any) {
+      if (error?.code === 'reset_finality') {
+        const rounds = Array.isArray(error.affectedRounds) ? error.affectedRounds : [];
+        const listing = rounds.map((r: any) => `• ${r.name} (${r.status})`).join('\n');
+        const proceed = window.confirm(
+          `El reset eliminará las calificaciones de rondas ya oficializadas:\n${listing}\n\n` +
+            'Los resultados publicados quedarán sin acta reproducible. ¿Continuar de todos modos?'
+        );
+        if (!proceed) {
+          setResetNotice({ tone: 'error', message: 'Reset cancelado. No se modificó ningún dato.' });
+          return;
+        }
+        const reason = window.prompt(
+          'Motivo formal del reset forzado (mínimo 10 caracteres). Quedará en la auditoría:'
+        );
+        if (!reason || reason.trim().length < 10) {
+          setResetNotice({
+            tone: 'error',
+            message: 'Motivo insuficiente. El reset forzado exige al menos 10 caracteres.',
+          });
+          return;
+        }
+        try {
+          const forced = await onResetDatabase({ ...options, forceReset: true, reason: reason.trim() });
+          setResetNotice({
+            tone: 'info',
+            message: `Reset forzado ejecutado y auditado. Rondas oficializadas afectadas: ${forced.affectedRounds.length}.`,
+          });
+        } catch (forcedError: any) {
+          setResetNotice({
+            tone: 'error',
+            message: forcedError?.message || 'No se pudo ejecutar el reset forzado.',
+          });
+        }
+        return;
+      }
+      setResetNotice({
+        tone: 'error',
+        message: error?.message || 'No se pudo reiniciar la base de datos.',
+      });
+    }
+  };
 
   // Edit score state
   const [editingScoreId, setEditingScoreId] = useState<string | null>(null);
@@ -374,7 +442,14 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
     ];
 
     const rows: string[][] = [];
-    const activeTieResolutions = tieResolutions || fullDatabaseState.tieResolutions;
+    const allTieResolutions = tieResolutions || fullDatabaseState.tieResolutions;
+    /*
+     * Step 3I (AC-3I-19): el acta administrativa no puede aplicar una resolución
+     * revocada. La autoridad es la validez DERIVADA que sirve el servidor en
+     * `round.deliberation.resolutionValid`; el `status` persistido es sólo el fallback.
+     */
+    const isAuthoritativeForRound = (record: any, round?: Round) =>
+      isTieResolutionAuthoritative(record, round);
 
     categories.forEach((cat) => {
       cat.modalities.forEach((mod) => {
@@ -400,11 +475,25 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
             ).panel.assignedJudgeIds,
             roundId: round?.id,
             roundType: round?.type ?? mod.roundType,
-            tieResolution:
-              (round ? activeTieResolutions?.[round.id] : undefined) ||
-              (!round || isLegacyDefaultRound(round, fullDatabaseState.rounds)
-                ? activeTieResolutions?.[roundKey]
-                : undefined),
+            /*
+             * Step 3I — F-02 (AC-3I-13/16): el acta administrativa debe usar el ámbito
+             * premiado CONGELADO. Antes caía a la configuración viva y, tras editar la
+             * mesa los medallistas adicionales, el export etiquetaba reconocimientos con
+             * un ámbito distinto del resultado oficial publicado.
+             */
+            additionalMedalists: resolveRoundAdditionalMedalists(
+              round,
+              fullDatabaseState.categories,
+              fullDatabaseState.roundSnapshots
+            ),
+            tieResolution: (() => {
+              const stored =
+                (round ? allTieResolutions?.[round.id] : undefined) ||
+                (!round || isLegacyDefaultRound(round, fullDatabaseState.rounds)
+                  ? allTieResolutions?.[roundKey]
+                  : undefined);
+              return isAuthoritativeForRound(stored, round) ? stored : undefined;
+            })(),
             options: {
               includeUnassignedScoresIfNoPanel: true,
               applyTieResolution: true,
@@ -1159,11 +1248,25 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               Utiliza estas opciones para reiniciar el torneo. Esta acción eliminará los registros de calificaciones.
             </p>
 
+            {resetNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className={`mb-4 rounded-2xl border px-4 py-3 text-xs font-bold ${
+                  resetNotice.tone === 'error'
+                    ? 'bg-rose-950/60 border-rose-700 text-rose-200'
+                    : 'bg-slate-900 border-emerald-700/60 text-emerald-200'
+                }`}
+              >
+                {resetNotice.message}
+              </div>
+            )}
+
             <div className="flex flex-wrap items-center gap-3">
               <button
                 onClick={() => {
                   if (confirm('¿Vaciar todas las calificaciones y votos para empezar una nueva ronda? Las categorías y bailarines se mantendrán.')) {
-                    onResetDatabase({ keepConfig: true });
+                    void handleResetDatabase({ keepConfig: true });
                   }
                 }}
                 className="px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-rose-950 text-rose-300 border border-rose-800/60 font-bold text-xs flex items-center gap-2 transition"
@@ -1175,7 +1278,7 @@ export const SuperAdminPanel: React.FC<SuperAdminPanelProps> = ({
               <button
                 onClick={() => {
                   if (confirm('¡PELIGRO! ¿Restablecer toda la base de datos a los valores de fábrica? Se reiniciarán categorías, bailarines y usuarios.')) {
-                    onResetDatabase({ keepConfig: false });
+                    void handleResetDatabase({ keepConfig: false });
                   }
                 }}
                 className="px-4 py-2.5 rounded-xl bg-rose-600 hover:bg-rose-500 text-white font-black text-xs flex items-center gap-2 transition shadow-lg shadow-rose-900/30"

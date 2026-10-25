@@ -41,6 +41,19 @@ import {
   computeQualification,
   resolveQualifyingSlots,
 } from './qualificationEngine.ts';
+import {
+  buildMaterialProjection,
+  computeResultSignature,
+  evaluateTieResolutionValidity,
+  normalizeTieResolutionRecord,
+  withInvalidatedStatus,
+  withSupersededStatus,
+  type MaterialProjection,
+  type TieResolutionInvalidationReason,
+  type TieResolutionRejectionReason,
+  type TieResolutionValidity,
+} from './tieResolutionIntegrity.ts';
+import type { TieResolutionRecord } from '../types/domain.ts';
 
 function generateId(prefix: string): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -90,7 +103,19 @@ export class QuorumNotSatisfiedError extends JudgePanelDomainError {
 export class RoundDeliberationRequiredError extends JudgePanelDomainError {
   constructor(
     message: string,
-    public details: { roundId: string; roundName: string; hasDebateTies: boolean }
+    public details: {
+      roundId: string;
+      roundName: string;
+      hasDebateTies: boolean;
+      /**
+       * Step 3I: motivo determinista del rechazo cuando la causa es una autorización
+       * OBSOLETA (no la mera ausencia de resolución). `undefined` en el rechazo clásico
+       * de cierre sin deliberar (Step 3F).
+       */
+      reason?: TieResolutionRejectionReason;
+      roundVersion?: number;
+      resolutionStatus?: string;
+    }
   ) {
     super(message, 409);
     this.name = 'RoundDeliberationRequiredError';
@@ -1498,11 +1523,120 @@ function resolveRoundCategoryAndModality(
 }
 
 /**
+ * Claves con las que puede estar almacenada la resolución de una ronda.
+ * Ronda moderna → id canónico; ronda legacy → `${cat}_${mod}` (y su `legacyRoundKey`).
+ */
+function tieResolutionLookupKeys(round: Round): string[] {
+  const keys: string[] = [];
+  if (round.id) keys.push(round.id);
+  if (round.categoryId) keys.push(`${round.categoryId}_${round.modalityId}`);
+  if (round.legacyRoundKey && !keys.includes(round.legacyRoundKey)) keys.push(round.legacyRoundKey);
+  return keys;
+}
+
+/**
+ * Resolución almacenada de una ronda, normalizada (fail-closed).
+ * Nunca devuelve registros malformados: si no es un objeto válido, se ignora.
+ */
+export function getTieResolutionRecord(
+  round: Round,
+  state: AppDatabaseState
+): TieResolutionRecord | undefined {
+  for (const key of tieResolutionLookupKeys(round)) {
+    const normalized = normalizeTieResolutionRecord(state.tieResolutions?.[key]);
+    if (normalized) return normalized as TieResolutionRecord;
+  }
+  return undefined;
+}
+
+/**
+ * PROYECCIÓN MATERIAL del resultado de la ronda (Step 3I, §13).
+ *
+ * Se calcula SIEMPRE sin aplicar la resolución humana (invariante anti-recursión,
+ * §18.1 / ADR-3I-006): describe el insumo que el jurado vio antes de decidir.
+ * Es el ÚNICO origen de la firma que se guarda al registrar y se compara al finalizar.
+ */
+export function computeRoundMaterialProjection(
+  round: Round,
+  state: AppDatabaseState
+): MaterialProjection | undefined {
+  const { category, modality } = resolveRoundCategoryAndModality(round, state);
+  if (!category || !modality) return undefined;
+
+  const snapshot = round.snapshot || state.roundSnapshots?.[round.id];
+  const effectivePanel = resolveEffectiveRoundPanel(round.id, state).panel.assignedJudgeIds;
+  const frozenPanel = snapshot?.judgePanel?.assignedJudgeIds;
+  const judgePanel = Array.isArray(frozenPanel) && frozenPanel.length > 0 ? frozenPanel : effectivePanel;
+
+  const results = calculateRoundResults({
+    category,
+    modality,
+    dancers: state.dancers || [],
+    scores: state.scores || [],
+    competition: state.competition,
+    judgePanel,
+    roundId: round.id,
+    roundType: round.type,
+    options: {
+      // Nunca la resolución: la firma no puede depender de su propio efecto.
+      applyTieResolution: false,
+      includeLegacyUnscopedScores: isLegacyDefaultRound(round, state.rounds),
+    },
+    additionalMedalists:
+      snapshot?.additionalMedalists ?? modality?.additionalMedalists ?? category?.additionalMedalists ?? 0,
+  });
+
+  const qualifyingSlots = resolveQualifyingSlots(round, snapshot);
+  const qualification = computeQualification({ round, snapshot, results, qualifyingSlots });
+  const slotsApplied = qualification.configured ? qualification.qualifyingSlots : null;
+  const rankCeiling = Math.max(
+    results.lastAwardedRank,
+    typeof slotsApplied === 'number' ? slotsApplied : 0
+  );
+
+  return buildMaterialProjection({
+    roundId: round.id,
+    snapshotRef: snapshot ? `${round.id}@${snapshot.capturedAt}` : null,
+    results,
+    qualification: {
+      slots: slotsApplied,
+      qualifiedParticipantIds: (qualification.assignments || [])
+        .filter((assignment) => assignment.isQualified)
+        .map((assignment) => assignment.dancerId),
+      tieAtCut: qualification.tieAtCut === true,
+      assignmentRanks: (qualification.assignments || [])
+        .filter((assignment) => assignment.rank > 0 && assignment.rank <= rankCeiling)
+        .map((assignment) => ({ participantId: assignment.dancerId, rank: assignment.rank })),
+    },
+  });
+}
+
+/**
+ * Validez de la resolución almacenada contra el resultado VIGENTE (Step 3I, §14/§18).
+ */
+export function evaluateRoundTieResolutionValidity(
+  round: Round,
+  state: AppDatabaseState
+): { projection?: MaterialProjection; record?: TieResolutionRecord; validity: TieResolutionValidity } {
+  const projection = computeRoundMaterialProjection(round, state);
+  const record = getTieResolutionRecord(round, state);
+  const validity = evaluateTieResolutionValidity({
+    record,
+    projection,
+    publicationHistory: round.publicationHistory,
+  });
+  return { projection, record, validity };
+}
+
+/**
  * Calcula los resultados CANÓNICOS de una ronda usando la configuración congelada.
  *
  * Es el mismo camino que consume la resolución de empate (Step 3E): el panel
  * congelado del snapshot manda y las notas se filtran por ronda. No reimplementa
  * el ranking: `calculateRoundResults()` sigue siendo la única autoridad (AC-03).
+ *
+ * Step 3I (AC-3I-05/07): la resolución se aplica SÓLO si autoriza el resultado
+ * vigente. Una resolución obsoleta no puede reescribir el ranking actual.
  */
 export function computeRoundCanonicalResults(
   round: Round,
@@ -1516,9 +1650,17 @@ export function computeRoundCanonicalResults(
   const frozenPanel = snapshot?.judgePanel?.assignedJudgeIds;
   const judgePanel = Array.isArray(frozenPanel) && frozenPanel.length > 0 ? frozenPanel : effectivePanel;
 
-  const legacyKey = round.categoryId ? `${round.categoryId}_${round.modalityId}` : undefined;
-  const tieResolution =
-    state.tieResolutions?.[round.id] || (legacyKey ? state.tieResolutions?.[legacyKey] : undefined);
+  let tieResolution: TieResolutionRecord | undefined;
+  const storedRecord = getTieResolutionRecord(round, state);
+  if (storedRecord) {
+    const projection = computeRoundMaterialProjection(round, state);
+    const validity = evaluateTieResolutionValidity({
+      record: storedRecord,
+      projection,
+      publicationHistory: round.publicationHistory,
+    });
+    if (validity.valid) tieResolution = storedRecord;
+  }
 
   return calculateRoundResults({
     category,
@@ -1944,23 +2086,60 @@ export function exitDeliberation(
 export function evaluateRoundDeliberationRequirement(
   round: Round,
   state: AppDatabaseState
-): { required: boolean; hasDebateTies: boolean; resolved: boolean; grandfathered: boolean } {
-  const results = computeRoundCanonicalResults(round, state);
-  const hasDebateTies = results?.tieDetectionResult?.hasDebateTies === true;
+): {
+  required: boolean;
+  hasDebateTies: boolean;
+  /** Compatibilidad 3F: `true` cuando la resolución almacenada autoriza el resultado vigente. */
+  resolved: boolean;
+  resolutionRecorded: boolean;
+  resolutionStatus: string;
+  resolutionValid: boolean;
+  resolutionReason?: TieResolutionRejectionReason;
+  grandfathered: boolean;
+} {
+  /*
+   * Step 3I (AC-3I-05/06): la EXISTENCIA de una resolución ya no equivale a
+   * deliberación cumplida. Sólo una resolución ACTIVA y válida para el resultado
+   * vigente satisface el requisito. La proyección se calcula sin aplicar la
+   * resolución, así que no hay circularidad.
+   */
+  const { projection, validity } = evaluateRoundTieResolutionValidity(round, state);
+  const hasDebateTies = (projection?.debateTieGroups.length ?? 0) > 0;
 
-  const legacyKey = round.categoryId ? `${round.categoryId}_${round.modalityId}` : undefined;
-  const resolution =
-    state.tieResolutions?.[round.id] || (legacyKey ? state.tieResolutions?.[legacyKey] : undefined);
-  const resolved = Boolean(
-    resolution && Array.isArray(resolution.resolvedRanking) && resolution.resolvedRanking.length > 0
-  );
+  /*
+   * F-09 (Step 3I, §19 L1): el indulto legacy se acota a rondas heredadas que
+   * NUNCA fueron abiertas ni reabiertas bajo el ciclo moderno. Antes bastaba con ser
+   * la ronda sintética legacy, de modo que abrir o reabrir una de esas rondas seguía
+   * silenciando los empates NUEVOS.
+   */
+  const grandfathered =
+    isLegacyDefaultRound(round, state.rounds) &&
+    !round.snapshot &&
+    !state.roundSnapshots?.[round.id] &&
+    (round.publicationHistory?.length ?? 0) === 0;
 
-  const grandfathered = isLegacyDefaultRound(round, state.rounds);
+  const resolutionValid = validity.valid === true;
+
+  /*
+   * Estado publicado al cliente (§17): distingue el registro vigente-pero-obsoleto
+   * (`stale`) de un terminal, y las dos variantes legacy. Sin esto, un consumidor que
+   * confíe en `resolutionStatus` clasificaría como `active` algo que ya no autoriza.
+   */
+  let resolutionStatus: string = String(validity.status);
+  if (validity.mode === 'legacy') {
+    resolutionStatus = resolutionValid ? 'legacy_valid' : 'legacy_stale';
+  } else if (validity.recorded && !resolutionValid && validity.status === 'active') {
+    resolutionStatus = 'stale';
+  }
 
   return {
-    required: hasDebateTies && !resolved && !grandfathered,
+    required: hasDebateTies && !resolutionValid && !grandfathered,
     hasDebateTies,
-    resolved,
+    resolved: resolutionValid,
+    resolutionRecorded: validity.recorded,
+    resolutionStatus,
+    resolutionValid,
+    resolutionReason: validity.reason,
     grandfathered,
   };
 }
@@ -2245,6 +2424,84 @@ export function finalizeRound(
     );
   }
 
+  /*
+   * GUARDA DE FINALIZACIÓN (Step 3I, §18 / AC-3I-01/06).
+   *
+   * Entre el cierre y la publicación, una corrección administrativa de notas puede
+   * haber cambiado el resultado material sin que nadie revalide la deliberación. Antes
+   * se publicaba igual y el motor aplicaba rangos resueltos sobre un empate distinto.
+   *
+   * La guarda se ejecuta ANTES del quórum y de cualquier mutación oficial
+   * (`setRoundStatus`, `freezeRoundQualification`): si rechaza, el resultado no cambia.
+   * Sólo rechaza autorizaciones OBSOLETAS: un empate sin resolución registrada sigue
+   * el camino de 3F (indulto legacy o dispensa administrativa ya auditada).
+   */
+  const guardProjection = computeRoundMaterialProjection(round, state);
+  const hasDebateTies = (guardProjection?.debateTieGroups.length ?? 0) > 0;
+  const guardRecord = getTieResolutionRecord(round, state);
+  const guardValidity = evaluateTieResolutionValidity({
+    record: guardRecord,
+    projection: guardProjection,
+    publicationHistory: round.publicationHistory,
+  });
+
+  if (hasDebateTies && guardValidity.recorded && !guardValidity.valid) {
+    const reason: TieResolutionInvalidationReason | 'superseded' = guardValidity.reason || 'result_changed';
+    const currentRound = getRoundById(roundId, state)!;
+
+    /*
+     * Materialización del rechazo (§14 punto 3). Los estados terminales NO se
+     * reescriben: un registro ya `SUPERSEDED` o `INVALIDATED` conserva su motivo y su
+     * fecha originales (las transiciones terminales no se repiten).
+     */
+    const isTerminal = guardValidity.status === 'superseded' || guardValidity.status === 'invalidated';
+    if (guardRecord && !isTerminal) {
+      const key = tieResolutionLookupKeys(round).find((candidate) => {
+        const stored = normalizeTieResolutionRecord(state.tieResolutions?.[candidate]);
+        return Boolean(stored);
+      });
+      if (key && state.tieResolutions) {
+        state.tieResolutions[key] = withInvalidatedStatus(
+          guardRecord,
+          reason as TieResolutionInvalidationReason,
+          new Date().toISOString()
+        );
+      }
+    }
+
+    appendAudit(
+      state,
+      actor,
+      'tie_resolution_invalidated',
+      `Publicación rechazada en la ronda "${round.name}": la resolución de empate no autoriza el resultado vigente (motivo: ${reason}). Se requiere nueva deliberación humana.`,
+      {
+        roundId: round.id,
+        previousValue: {
+          status: guardValidity.status,
+          resultSignature: (guardRecord as any)?.resultBinding?.resultSignature ?? null,
+        },
+        newValue: {
+          resultSignature: guardProjection ? computeResultSignature(guardProjection) : null,
+          reason,
+          resolutionStatus: guardValidity.status,
+          roundVersion: currentRound.version ?? 0,
+        },
+      }
+    );
+
+    throw new RoundDeliberationRequiredError(
+      `No se pueden publicar los resultados de "${round.name}": la resolución de empate registrada no corresponde al resultado vigente (${reason}). Registre una nueva resolución del jurado.`,
+      {
+        roundId: round.id,
+        roundName: round.name,
+        hasDebateTies,
+        reason: reason as TieResolutionInvalidationReason,
+        roundVersion: currentRound.version ?? 0,
+        resolutionStatus: guardValidity.status,
+      }
+    );
+  }
+
   // Recalcular quórum estricto
   const quorumStatus = evaluateRoundQuorumStatus(round.id, state);
   if (!quorumStatus.quorumReached && !round.quorumOverridden) {
@@ -2361,6 +2618,45 @@ export function reopenRound(
         }
       : undefined,
   });
+
+  /*
+   * Step 3I (§16, AC-3I-08/09): reabrir retira SIEMPRE la autorización de la
+   * resolución vigente, incluso si después el resultado material volviera a
+   * coincidir. Reutilizar la deliberación que produjo un resultado ya retirado
+   * convertiría la reapertura en un mecanismo de lavado. El registro NO se borra:
+   * conserva su estado y su motivo, y sólo pasa al historial cuando llegue un
+   * reemplazo (§15).
+   */
+  const reopenResolutionKeys = tieResolutionLookupKeys(round);
+  const reopenResolutionKey = reopenResolutionKeys.find((candidate) =>
+    Boolean(normalizeTieResolutionRecord(state.tieResolutions?.[candidate]))
+  );
+  const reopenResolution = reopenResolutionKey
+    ? normalizeTieResolutionRecord(state.tieResolutions?.[reopenResolutionKey])
+    : undefined;
+
+  if (reopenResolution && state.tieResolutions && reopenResolutionKey) {
+    const alreadyTerminal =
+      reopenResolution.status === 'superseded' || reopenResolution.status === 'invalidated';
+    if (!alreadyTerminal) {
+      state.tieResolutions[reopenResolutionKey] = withSupersededStatus(
+        reopenResolution as TieResolutionRecord,
+        'round_reopened',
+        new Date().toISOString()
+      );
+      appendAudit(
+        state,
+        actor,
+        'tie_resolution_superseded',
+        `La resolución de empate de la ronda "${round.name}" quedó SUPERSEDED por la reapertura. Se requiere nueva deliberación para volver a oficializar.`,
+        {
+          roundId: round.id,
+          previousValue: { status: reopenResolution.status ?? 'active' },
+          newValue: { status: 'superseded', reason: 'round_reopened' },
+        }
+      );
+    }
+  }
 
   setRoundStatus(
     round,

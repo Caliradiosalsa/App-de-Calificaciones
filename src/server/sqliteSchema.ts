@@ -20,6 +20,7 @@
  * representación aquí o a fallar cerrado. Nunca se descarta en silencio.
  */
 import { isValidIsoDateString } from './dateValidation.ts';
+import { normalizeTieResolutionRecord } from '../services/tieResolutionIntegrity.ts';
 
 /**
  * Determina si un registro de calificación corresponde a la ruta histórica (por criterio).
@@ -1061,6 +1062,19 @@ export function writeRelationalProjection(
     for (const [id, record] of Object.entries(tieResolutions)) {
       if (!record || typeof record !== 'object' || Array.isArray(record)) {
         throw new SqliteProjectionError(`Resolución de empate inválida para "${id}".`, 'tieResolutions', id);
+      }
+      /*
+       * Step 3I (§24): la proyección exige que el registro sea un OBJETO. La
+       * normalización fail-closed se aplica al consumirlo (motor, proyección de rol,
+       * restauración de backup): aquí no se reescribe el registro para no alterar el
+       * round-trip de datos históricos cuya forma legítima es anterior a 3I.
+       */
+      if (!normalizeTieResolutionRecord(record)) {
+        throw new SqliteProjectionError(
+          `Resolución de empate no normalizable para "${id}".`,
+          'tieResolutions',
+          id
+        );
       }
       const roundId = (record as any).roundId ?? null;
       insert.run(id, roundId, jsonOf('tieResolutions', id, record));

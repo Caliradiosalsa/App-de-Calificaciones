@@ -43,6 +43,33 @@ Trabajo secuencial: cierra la etapa actual y revisa sus resultados antes de inic
 - Guardar historial de cambios y quién confirmó resultados.
 - **Salida:** tablas de casos de cálculo, empate, ausencia, falta de evaluación y cambios auditables.
 
+### Cierre formal de la etapa: Step 3I (Tie Resolution Invalidation & Result Integrity)
+
+**STATUS:** IMPLEMENTED / pendiente de cierre Git
+**Verification:** PASS
+**Alcance:** identidad material del resultado (`resultSignature`) · validez de la resolución de
+empate vinculada al resultado vigente · estados `ACTIVE`/`SUPERSEDED`/`INVALIDATED` con historial
+plano no destructivo · guarda de finalización antes de publicar · aplicación de `resolvedRanking`
+por grupo de empate, sin parciales · reapertura que retira siempre la autorización ·
+indulto legacy acotado (sin snapshot ni historial de publicaciones) · export/preview con ámbito
+premiado congelado · reset administrativo auditado con `409 reset_finality` · frontera de rol de
+`tieResolutions`
+**AC-3I-01…AC-3I-20:** PASS
+
+```text
+npm test 942/942 · test:all 944/944 · test:browser 2/2 · lint PASS · build PASS
+Step3E 52/52 · failures 0 · cancelled 0 · skipped 0
+Pruebas nuevas de 3I: 29 · server_db.json MD5 intacto
+Informe: docs/PHASE 3 — STEP 3I — IMPLEMENTATION REPORT.md
+```
+
+**Diferido registrado:** `post-publicación PUT /api/scores/:id` sin guarda de estado
+(DEFERRED-3I-08); `score_corrected` sombreado por `qualification_changed` en el orden fijo del
+contrato; `round_version_conflict → currentRound` (D-01) y los pendientes B-3/B-4/B-5.
+
+**Puerta humana:** este bloque **no** autoriza Step 3J ni el cierre Git. Ambos requieren
+autorización explícita.
+
 ### Cierre formal de la etapa: Step 3F (Round Administration, Lifecycle & Qualification)
 
 **STATUS:** READY / CLOSED

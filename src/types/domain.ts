@@ -488,6 +488,22 @@ export interface Round {
    */
   medalScope?: { lastAwardedRank: number };
   /**
+   * Estado DERIVADO de la deliberación de empate (Step 3I, §22).
+   *
+   * Se calcula en el servidor y se sirve a todos los roles: la UI no puede deducir si
+   * una resolución sigue autorizando el resultado vigente sin la firma material, y la
+   * firma nunca se le entrega a un juez. `resolutionStatus` puede ser `active`,
+   * `superseded`, `invalidated`, `legacy` o `none`.
+   */
+  deliberation?: {
+    required: boolean;
+    hasDebateTies: boolean;
+    resolutionRecorded: boolean;
+    /** `active` | `superseded` | `invalidated` | `stale` | `legacy_valid` | `legacy_stale` | `none`. */
+    resolutionStatus: string;
+    resolutionValid: boolean;
+  };
+  /**
    * Token de concurrencia optimista de la ronda (Step 3F, D7).
    * Se incrementa en toda mutación de la ronda. `expectedVersion` obsoleto → 409.
    */
@@ -768,11 +784,54 @@ export type TieResolutionMethod =
   | 'jury_deliberation'       // Consenso o acuerdo de deliberación humana del panel de jueces
   | 'tie_breaker_round';      // Nueva presentación de desempate en vivo evaluada por los jueces
 
+/** Estados de una resolución de empate (Step 3I, AC-3I-05..08). `stale` es derivado. */
+export type TieResolutionStatus = 'active' | 'superseded' | 'invalidated';
+
+/**
+ * Motivo de la pérdida de validez de una resolución (Step 3I, §13.1).
+ * Taxonomía cerrada: nunca se reutiliza para dos significados distintos.
+ */
+export type TieResolutionInvalidationReason =
+  | 'result_changed'
+  | 'round_reopened'
+  | 'score_corrected'
+  | 'qualification_changed'
+  | 'medal_scope_changed'
+  | 'legacy_mismatch';
+
+/** Grupo de empate tal como se firma en la identidad material del resultado (Step 3I). */
+export interface TieResolutionBindingTieGroup {
+  participantIds: string[];
+  ranks: number[];
+  scope: string;
+  tiedScore?: number;
+}
+
+/**
+ * Vínculo entre una resolución y el resultado exacto sobre el que se deliberó (Step 3I).
+ *
+ * `resultSignature` es la ÚNICA autoridad de validez. `roundVersion` es trazabilidad y
+ * no se compara (el flujo normal lo incrementa dos veces antes de finalizar).
+ */
+export interface TieResolutionBindingRecord {
+  resultSignature: string;
+  roundVersion: number;
+  snapshotRef: string | null;
+  tieSet: TieResolutionBindingTieGroup[];
+  /** Copia de la proyección firmada: sólo diagnóstico de diferencias en auditoría. */
+  projection?: Record<string, unknown>;
+}
+
 /**
  * Registro documental de la resolución humana tomada por los jueces ante un empate.
  * Documenta los jueces participantes y el resultado sin imponer reglas predeterminadas.
+ *
+ * Step 3I: la resolución deja de ser una autorización permanente. Sólo un registro
+ * `ACTIVE` cuyo binding coincida con el resultado VIGENTE autoriza finalizar.
  */
 export interface TieResolutionRecord {
+  /** Identidad de la ronda canónica; omitida en registros legacy por modalidad. */
+  roundId?: string;
   method: TieResolutionMethod;
   /** Identificadores de los jueces del panel que participaron en la decisión */
   participatingJudgeIds: string[];
@@ -785,6 +844,16 @@ export interface TieResolutionRecord {
   justificationNotes: string;
   resolvedAt: string;
   recordedByUserId: string;
+  /** Estado persistido. Ausente ⇒ se lee como activo sin binding (registro legacy). */
+  status?: TieResolutionStatus;
+  /** Identidad material del resultado deliberado (sólo registros posteriores a Step 3I). */
+  resultBinding?: TieResolutionBindingRecord;
+  /** Registro que la reemplazó (supersesión por reemplazo). */
+  supersededByResolvedAt?: string;
+  invalidatedAt?: string;
+  invalidatedReason?: TieResolutionInvalidationReason;
+  /** Historial append-only plano: los registros anteriores, del más viejo al más nuevo. */
+  history?: TieResolutionRecord[];
 }
 
 export interface TieDetection {
@@ -927,6 +996,12 @@ export type AuditActionType =
   | 'penalty_removed'
   | 'tie_detected'
   | 'tie_resolved'
+  /**
+   * Step 3I (F-01): una resolución de empate dejó de autorizar. `superseded` cubre el
+   * reemplazo y la reapertura; `invalidated` cubre el resultado materialmente distinto.
+   */
+  | 'tie_resolution_superseded'
+  | 'tie_resolution_invalidated'
   | 'deliberation_opened'
   | 'deliberation_closed'
   | 'podium_vote_cast'
@@ -1039,7 +1114,13 @@ export type AuditActionType =
   /** Rechazo administrativo de una solicitud de revisión de calificación. */
   | 'score_review_request_rejected'
   /** Ingesta masiva de participantes y configuración de categorías (UX-007). */
-  | 'participant_batch_imported';
+  | 'participant_batch_imported'
+  /**
+   * Step 3I (F-04): reset administrativo de la base. La auditoría es obligatoria porque
+   * la operación elimina notas y puede dejar rondas oficializadas sin resultado
+   * reproducible. Registra `keepConfig`, los conteos y el forzado con su motivo.
+   */
+  | 'admin_reset';
 
 export interface AuditLogEntry {
   id: string;

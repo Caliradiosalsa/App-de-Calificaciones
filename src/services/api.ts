@@ -1655,7 +1655,14 @@ class ApiService {
     }
   }
 
-  public async resetDatabase(options: { keepConfig?: boolean } = {}): Promise<void> {
+  public async resetDatabase(options: {
+    keepConfig?: boolean;
+    forceReset?: boolean;
+    reason?: string;
+  } = {}): Promise<{
+    forced: boolean;
+    affectedRounds: Array<{ roundId: string; name: string; status: string }>;
+  }> {
     try {
       const res = await fetch('/api/admin/reset', {
         method: 'POST',
@@ -1664,10 +1671,39 @@ class ApiService {
         body: JSON.stringify(options),
       });
       if (res.ok) {
+        const data = await res.json().catch(() => ({}));
         await this.fetchRemoteState();
+        return {
+          forced: data?.forced === true,
+          affectedRounds: Array.isArray(data?.affectedRounds) ? data.affectedRounds : [],
+        };
       }
-    } catch {
-      this.isServerHealthy = false;
+
+      /*
+       * Step 3I — F-04 (AC-3I-18): el reset puede rechazarse con 409
+       * `reset_finality` cuando dejaría rondas oficializadas sin notas. Antes el
+       * cliente se lo tragaba en silencio y la operación parecía haber funcionado.
+       */
+      const payload = await res.json().catch(() => ({}));
+      const error = new Error(
+        typeof payload?.error === 'string' ? payload.error : 'No se pudo reiniciar la base de datos.'
+      ) as Error & {
+        code?: string;
+        affectedRounds?: Array<{ roundId: string; name: string; status: string }>;
+      };
+      error.code = payload?.code;
+      error.affectedRounds = Array.isArray(payload?.conflict?.affectedRounds)
+        ? payload.conflict.affectedRounds
+        : Array.isArray(payload?.affectedRounds)
+        ? payload.affectedRounds
+        : [];
+      throw error;
+    } catch (error) {
+      if (error instanceof TypeError) {
+        // Fallo de red: el servidor no respondió.
+        this.isServerHealthy = false;
+      }
+      throw error;
     }
   }
 

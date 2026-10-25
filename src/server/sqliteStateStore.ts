@@ -3,6 +3,13 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import type { ServerDatabaseState } from '../../server.ts';
 import { exportSqliteToJson, getDatabaseSync } from './sqlitePersistence.ts';
+import {
+  assertSupportedSchemaVersion,
+  assertSupportedStateKeys,
+  ensureProjectionSchema,
+  writeRelationalProjection,
+  SqliteRuntimeSchemaError,
+} from './sqliteSchema.ts';
 import type { StateStore } from './stateStore.ts';
 
 const SNAPSHOT_SCHEMA_VERSION = 1;
@@ -126,6 +133,13 @@ function validateSnapshotDatabase(filePath: string): ServerDatabaseState {
           throw new Error(`El contenido del snapshot en state_snapshot contiene JSON no parseable: ${err?.message || err}`);
         }
         assertState(parsed);
+        /*
+         * Step 3G (ADR-3G-014d): un respaldo también valida esquema y whitelist antes
+         * de convertirse en estado vigente. Un archivo con versión desconocida o
+         * claves fuera del contrato no puede degradarse en silencio al restaurar.
+         */
+        assertSupportedStateKeys(parsed);
+        assertSupportedSchemaVersion(parsed);
         return parsed;
       }
 
@@ -160,7 +174,11 @@ function validateSnapshotDatabase(filePath: string): ServerDatabaseState {
     db.close();
   }
 
-  // Esquema legado de migración: se extrae a objeto canónico
+  /*
+   * Esquema legado de migración (base PRE-3G sin fila de snapshot): solo se acepta
+   * para VALIDAR UN RESPALDO y restaurarlo explícitamente. El runtime ya no abre
+   * estas bases (V-09): lo hace `SqliteStateStore` con `sqlite_base_not_runtime_schema`.
+   */
   return exportSqliteToJson(filePath);
 }
 
@@ -223,25 +241,32 @@ export class SqliteStateStore implements StateStore {
         this.db.exec('PRAGMA busy_timeout = 5000;');
       }
 
-      this.db.exec(`
-        CREATE TABLE IF NOT EXISTS state_snapshot (
-          id INTEGER PRIMARY KEY CHECK (id = ${SNAPSHOT_ROW_ID}),
-          schema_version INTEGER NOT NULL,
-          state_json TEXT NOT NULL,
-          updated_at TEXT NOT NULL
-        );
-      `);
-
+      /*
+       * NO se crea `state_snapshot` antes de saber qué archivo tenemos: hacerlo
+       * sobre una base PRE-3G la MODIFICABA (DDL) aunque el arranque fallara.
+       * Un rechazo debe dejar el archivo intacto.
+       */
       const current = this.readCanonicalSnapshot();
       if (current) {
         this.state = options.migrator ? this.migrator(current, this.isProduction, this.skipDemoSeed) : current;
       } else if (options.initialState) {
         assertState(options.initialState);
         this.state = options.initialState;
-      } else if (this.hasLegacyMigrationSchema()) {
-        const legacy = exportSqliteToJson(this.filePath!);
-        this.state = options.migrator ? this.migrator(legacy, this.isProduction, this.skipDemoSeed) : legacy;
       } else if (this.fileExistsOnStartup) {
+        /*
+         * Step 3G (V-09): una base SIN fila canónica en `state_snapshot` no es una
+         * base de runtime. Antes se abría extrayendo el esquema legado y el primer
+         * `persist()` canonizaba ese estado; si la extracción era parcial, el
+         * truncamiento se volvía permanente. Ahora falla cerrado y la recuperación
+         * pasa por `exportSqliteToJson` (con veto) o por un respaldo verificado.
+         */
+        if (this.hasLegacyMigrationSchema()) {
+          throw new SqliteRuntimeSchemaError(
+            `La base SQLite en "${this.filePath}" conserva un esquema de migración pero no tiene fila ` +
+              'canónica en state_snapshot. No se abre en runtime para no canonizar un estado parcial: ' +
+              'exporte con exportSqliteToJson o restaure un respaldo verificado.'
+          );
+        }
         /*
          * DEFECTO CORREGIDO (2026-10-17): sin esta rama, un archivo SQLite que YA existia
          * pero no contenia ni snapshot ni esquema de migracion se abria en silencio con
@@ -260,6 +285,20 @@ export class SqliteStateStore implements StateStore {
       } else {
         this.state = options.migrator ? options.migrator({}, this.isProduction, this.skipDemoSeed) : emptyState();
       }
+
+      /*
+       * A partir de aquí el archivo es una base de runtime: nueva, en memoria, con
+       * estado inicial explícito o con fila canónica ya verificada. Recién ahora es
+       * seguro crear la tabla si faltaba.
+       */
+      this.db.exec(`
+        CREATE TABLE IF NOT EXISTS state_snapshot (
+          id INTEGER PRIMARY KEY CHECK (id = ${SNAPSHOT_ROW_ID}),
+          schema_version INTEGER NOT NULL,
+          state_json TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        );
+      `);
 
       this.state.processedOperations = this.state.processedOperations || {};
       this.state.auditLog = this.state.auditLog || [];
@@ -280,6 +319,11 @@ export class SqliteStateStore implements StateStore {
   }
 
   private readCanonicalSnapshot(): ServerDatabaseState | null {
+    const table = this.db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'state_snapshot'")
+      .get();
+    // Una base PRE-3G no tiene la tabla: se trata como "sin snapshot", no como error de SQL.
+    if (!table) return null;
     const row = this.db.prepare('SELECT schema_version, state_json FROM state_snapshot WHERE id = ?').get(SNAPSHOT_ROW_ID) as
       | { schema_version: number; state_json: string }
       | undefined;
@@ -325,6 +369,14 @@ export class SqliteStateStore implements StateStore {
     const rollbackState = cloneState(this.lastCommittedState);
     let inTransaction = false;
     try {
+      /*
+       * Step 3G (ADR-3G-003): la proyección relacional se regenera COMPLETA en la
+       * MISMA transacción que el blob. Sigue sin ser autoridad: si divergiera, manda
+       * el blob (y `exportSqliteToJson` lo detecta y se niega a exportar).
+       */
+      assertSupportedStateKeys(this.state);
+      assertSupportedSchemaVersion(this.state);
+
       const serialized = JSON.stringify(this.state);
       if (typeof serialized !== 'string') {
         throw new Error('SqliteStateStore: el estado no se puede serializar como JSON.');
@@ -332,6 +384,8 @@ export class SqliteStateStore implements StateStore {
 
       this.db.exec('BEGIN IMMEDIATE;');
       inTransaction = true;
+      ensureProjectionSchema(this.db);
+      writeRelationalProjection(this.db, this.state);
       this.db.prepare(`
         INSERT INTO state_snapshot (id, schema_version, state_json, updated_at)
         VALUES (?, ?, ?, ?)

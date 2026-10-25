@@ -200,6 +200,8 @@ export interface Subcategory {
  * Configura los parámetros de conformación del grupo y tiempos de pista.
  */
 export interface Modality {
+  /** Step 3G, ADR-3G-016: ámbito premiado DERIVADO (solo perfil de juez). */
+  medalScope?: { lastAwardedRank: number };
   id: string;
   categoryId: string;
   subcategoryId?: string; // Opcional si la modalidad aplica a una subcategoría específica
@@ -232,6 +234,8 @@ export interface Modality {
  * La organización define su semántica (ej. estilo, ritmo, división principal, etc.).
  */
 export interface Category {
+  /** Step 3G, ADR-3G-016: ámbito premiado DERIVADO (solo perfil de juez). */
+  medalScope?: { lastAwardedRank: number };
   id: string;
   editionId?: string;
   name: string; // Etiqueta libre configurada por la organización
@@ -335,6 +339,12 @@ export interface RoundSnapshot {
   capturedAt: string;
   rulesetVersionId: string;
   rulesetVersionName?: string;
+  /**
+   * Procedencia de la rúbrica congelada (Step 3G, ADR-3G-011).
+   * `synthetic` = el reglamento no resolvía rúbrica propia y se sintetizó una;
+   * nunca se adopta la rúbrica de otro reglamento.
+   */
+  rubricSource?: 'ruleset' | 'synthetic';
   scoringScale: ScoringScaleConfig;
   penaltyDefinitions: PenaltyDefinition[];
   rubric: Rubric;
@@ -469,6 +479,15 @@ export interface Round {
   /** Cantidad de cupos de clasificación a la siguiente ronda (si aplica) */
   qualifyingSlots?: number;
   /**
+   * Ámbito de puestos premiados DERIVADO (Step 3G, AC-3G-23/ADR-3G-016).
+   *
+   * Solo llega a un JUEZ: el servidor oculta `additionalMedalists` (configuración de
+   * la mesa) pero entrega el techo de puestos premiados que su cliente necesita para
+   * no clasificar un empate con medalla como "fuera de premios". La mesa recibe la
+   * configuración completa y no este campo.
+   */
+  medalScope?: { lastAwardedRank: number };
+  /**
    * Token de concurrencia optimista de la ronda (Step 3F, D7).
    * Se incrementa en toda mutación de la ronda. `expectedVersion` obsoleto → 409.
    */
@@ -590,6 +609,11 @@ export type ParticipantRoundStatus =
   | 'absent'         // Ausencia oficial confirmada por la mesa de control
   | 'disqualified';  // Descalificado por falta reglamentaria
 
+/**
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. No es la autoridad en ejecución: el
+ * participante persistido y usado por el motor es `Dancer` de `src/types/scoring.ts`.
+ * Este tipo es vocabulario aspiracional de multi-competencia; no lo uses en runtime.
+ */
 export interface Participant {
   id: string;
   editionId: string;
@@ -607,6 +631,10 @@ export interface Participant {
 
 /**
  * Registro de un participante en una ronda específica.
+ */
+/**
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. Sin consumidor en runtime; la pertenencia a
+ * ronda se resuelve por `Dancer.categoryId/modalityId` y `roundId`, no por este registro.
  */
 export interface ParticipantRegistration {
   id: string;
@@ -638,6 +666,12 @@ export interface CriteriaScoreItem {
 /**
  * Evaluación individual emitida por un juez asignado a la ronda.
  * Regla: Cada juez califica todos los criterios de la rúbrica de la ronda.
+ */
+/**
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO Y DIVERGENTE. La forma persistida y validada
+ * es `ScoreSubmission` de `src/types/scoring.ts` (`dancerId`, `totalCriteria`, `finalScore`,
+ * `confirmed`). Este contrato de dominio no es el que se guarda; importar este tipo para
+ * runtime produce un objeto que ninguna fila satisface.
  */
 export interface ScoreSubmission {
   id: string;
@@ -691,6 +725,10 @@ export interface PenaltyInstance {
 
 /**
  * Deducción reglamentaria auditada con autorización explícita.
+ */
+/**
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. Sin emisor ni lector en runtime; las
+ * penalizaciones aplicadas viven en `ScoreSubmission.penalties` (`src/types/scoring.ts`).
  */
 export interface PenaltyRecord {
   id: string;
@@ -821,6 +859,11 @@ export interface DeliberationSession {
 // 8. RESULTADOS DE LA RONDA Y PUBLICACIÓN
 // ============================================================================
 
+/**
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. El resultado canónico es `DancerResult`
+ * (`src/types/scoring.ts`), producido por `calculateRoundResults`. La clasificación canónica
+ * vive en `QualificationAssignment.isQualified`, no aquí.
+ */
 export interface DancerRoundResult {
   participantId: string;
   bibNumber?: string | null;
@@ -845,6 +888,10 @@ export interface DancerRoundResult {
   isAbsent: boolean; // Consecuencia oficial de ausencia aplicada
 }
 
+/**
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. Se reexporta por compatibilidad de tipos, pero
+ * ningún servicio lo instancia; la autoridad es `RoundResultsSummary` (`roundResults.ts`).
+ */
 export interface RoundResult {
   roundId: string;
   modalityName: string;
@@ -870,6 +917,12 @@ export type AuditActionType =
   | 'score_override'
   | 'absence_reported'
   | 'absence_confirmed'
+  /**
+   * Step 3G (ADR-3G-009): confirmación o revocación de la ausencia OFICIAL de un
+   * participante. El log histórico ya contenía esta acción fuera del tipo; 3G la
+   * declara y cablea su emisión en `POST /api/dancers/:id/official-absence`.
+   */
+  | 'official_absence_confirmed'
   | 'penalty_applied'
   | 'penalty_removed'
   | 'tie_detected'
@@ -951,11 +1004,9 @@ export type AuditActionType =
   | 'quorum_created'
   | 'quorum_updated'
   | 'quorum_override_requested'
-  | 'round_quorum_failed'
   | 'round_quorum_satisfied'
   | 'round_close_blocked'
   | 'round_closed'
-  | 'round_finalized'
   | 'round_reopened'
   | 'round_published'
   | 'round_created'

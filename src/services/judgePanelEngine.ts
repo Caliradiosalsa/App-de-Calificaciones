@@ -32,7 +32,7 @@ import type {
   QualificationRecord,
 } from '../types/domain.ts';
 import type { AppDatabaseState, ScoreSubmission } from '../types/scoring.ts';
-import { createRoundSnapshot } from '../types/scoring.ts';
+import { createRoundSnapshot, DEFAULT_LEGACY_RULESET_VERSION_ID } from '../types/scoring.ts';
 import { evaluateRoundQuorum, QuorumEvaluationResult } from '../utils/scoringCalculations.ts';
 import { calculateRoundResults, RoundResultsSummary } from '../utils/roundResults.ts';
 import { isScoreInRound, isLegacyDefaultRound } from './roundScope.ts';
@@ -118,6 +118,208 @@ export class RoundVersionConflictError extends JudgePanelDomainError {  construc
   ) {
     super(message, 409);
     this.name = 'RoundVersionConflictError';
+  }
+}
+
+/**
+ * Conflicto de CONTENIDO de ronda (Step 3G, ADR-3G-007).
+ *
+ * `deleteRound` no puede eliminar una ronda que aún tiene calificaciones que le
+ * pertenecen según la resolución CANÓNICA de pertenencia (`isScoreInRound`).
+ * La igualdad ingenua `score.roundId === round.id` dejaba pasar las notas legacy
+ * SIN `roundId`, que pertenecen a la ronda legacy por defecto: al borrar la ronda
+ * esas notas quedaban sin contexto histórico (detached).
+ */
+/**
+ * Validación determinista del reglamento de una ronda (Step 3G, ADR-3G-011).
+ *
+ * Códigos estables para el cliente:
+ * - `ruleset_version_not_found` (422): se declaró una versión que no existe.
+ * - `ruleset_version_not_usable` (409): existe pero está en `draft`/`archived`.
+ * - `ruleset_version_required` (422): el estado tiene versiones y ninguna resuelve.
+ */
+export type RulesetVersionErrorCode =
+  | 'ruleset_version_not_found'
+  | 'ruleset_version_not_usable'
+  | 'ruleset_version_required';
+
+export class RulesetVersionValidationError extends JudgePanelDomainError {
+  constructor(
+    message: string,
+    public readonly code: RulesetVersionErrorCode,
+    statusCode: number
+  ) {
+    super(message, statusCode);
+    this.name = 'RulesetVersionValidationError';
+  }
+}
+
+/**
+ * Resuelve la versión de reglamento de una ronda nueva de forma determinista.
+ *
+ * Cadena (ADR-3G-011 §15.2):
+ *   payload.rulesetVersionId
+ *     || categoría.editionId → edition.activeRulesetVersionId
+ *     || edición activa del certamen → activeRulesetVersionId
+ *     || state.rulesetVersions.find(isLocked)
+ *     || undefined
+ *
+ * `modality.rulesetVersionId` NO forma parte de la cadena: no existe en el tipo
+ * vivo (`src/types/scoring.ts`) y algunos estados/fixtures lo conservan con un
+ * id obsoleto. Honrarlo permitía que un valor muerto se saltara la edición
+ * vigente y acabara en una versión inexistente.
+ *
+ * La versión declarada SIEMPRE se valida contra el estado. El fallback
+ * `ruleset-legacy-v1` solo se admite cuando el estado NO tiene versiones
+ * (CASO 4): en un estado versionado sería una degradación silenciosa.
+ *
+ * La edición activa del certamen es el último eslabón "semántico" antes de la
+ * versión bloqueada: el estado migrado no asigna `editionId` a las categorías,
+ * pero sí tiene una edición vigente con `activeRulesetVersionId`. Sin este
+ * eslabón, CASO 3 se dispararía sobre cualquier estado migrado (el contrato
+ * afirma explícitamente que eso no puede ocurrir).
+ */
+export function resolveRoundRulesetVersionId(
+  payloadRulesetVersionId: unknown,
+  category: any,
+  state: AppDatabaseState
+): string {
+  const versions: any[] = Array.isArray(state.rulesetVersions) ? (state.rulesetVersions as any[]) : [];
+  const editions: any[] = Array.isArray((state as any).editions) ? (state as any).editions : [];
+  const competitions: any[] = Array.isArray((state as any).competitions)
+    ? [...(state as any).competitions].sort((a: any, b: any) => String(a?.id).localeCompare(String(b?.id)))
+    : [];
+
+  const declared =
+    typeof payloadRulesetVersionId === 'string' ? payloadRulesetVersionId.trim() : '';
+
+  const categoryEdition = category?.editionId
+    ? editions.find((e: any) => e.id === category.editionId)
+    : undefined;
+  const categoryEditionVersionId =
+    typeof categoryEdition?.activeRulesetVersionId === 'string'
+      ? categoryEdition.activeRulesetVersionId.trim()
+      : '';
+
+  /*
+   * Edición activa del certamen para estados MIGRADOS donde la categoría no declara
+   * `editionId`. Solo se usa cuando hay UNA única competición: elegir "la primera por
+   * id" entre varias podía ligar la ronda al reglamento de otra edición (GAP-H1).
+   */
+  const uniqueCompetition =
+    competitions.length === 1 ? competitions[0] : undefined;
+  const activeEditionId =
+    uniqueCompetition && typeof uniqueCompetition.activeEditionId === 'string'
+      ? uniqueCompetition.activeEditionId.trim()
+      : '';
+  const activeEdition = activeEditionId
+    ? editions.find((e: any) => e.id === activeEditionId)
+    : undefined;
+  const activeEditionVersionId =
+    typeof activeEdition?.activeRulesetVersionId === 'string'
+      ? activeEdition.activeRulesetVersionId.trim()
+      : '';
+
+  const lockedVersionId =
+    versions.find((rv: any) => rv?.isLocked && typeof rv?.id === 'string' && rv.id.trim())?.id?.trim() ||
+    '';
+
+  // CASO 4: estado sin registro de versiones → legacy explícito.
+  /*
+   * Sin versiones no hay nada contra lo que validar: cualquier `requested` sería
+   * un id que el estado no puede honrar ni comprobar. Este es el camino legacy
+   * (estados migrados antiguos y fixtures de Step3F que declaran una versión en
+   * la modalidad sin registro de versiones). Degradar aquí no puede "adoptar una
+   * rúbrica ajena": `createRoundSnapshot` ya no adopta `state.rubrics[0]`.
+   */
+  if (versions.length === 0) {
+    return DEFAULT_LEGACY_RULESET_VERSION_ID;
+  }
+
+  const assertUsable = (resolved: any): string => {
+    // CASO 1: existe pero no es utilizable.
+    if (resolved.status === 'draft' || resolved.status === 'archived') {
+      throw new RulesetVersionValidationError(
+        `La versión de reglamento "${resolved.id}" está en estado "${resolved.status}" y no puede usarse en una ronda.`,
+        'ruleset_version_not_usable',
+        409
+      );
+    }
+    // CASO 0 / CASO 5: aceptada (sin status, `active` o `locked`).
+    return resolved.id;
+  };
+
+  /*
+   * CASO 2 y CASO 5: una versión DECLARADA explícitamente se valida siempre y sin
+   * fallback. Es una orden del operador: si no existe o no es utilizable, la ronda
+   * no se crea.
+   */
+  if (declared) {
+    const resolved = versions.find((rv: any) => rv?.id === declared);
+    if (!resolved) {
+      throw new RulesetVersionValidationError(
+        `La versión de reglamento "${declared}" no existe en el estado.`,
+        'ruleset_version_not_found',
+        422
+      );
+    }
+    return assertUsable(resolved);
+  }
+
+  /*
+   * Referencias INFERIDAS: un eslabón colgante no invalida la creación mientras
+   * otro resuelva. `migrateStateV1ToV2` re-siembra una edición sintética que apunta
+   * a `ruleset-legacy-v1` incluso sobre estados V3 que ya tienen su propio
+   * reglamento; sin este filtro, ese eslabón fantasma rechazaba toda ronda nueva
+   * de un estado perfectamente versionado.
+   */
+  const exists = (id: string): boolean => id.length > 0 && versions.some((rv: any) => rv?.id === id);
+  const references = [categoryEditionVersionId, activeEditionVersionId, lockedVersionId].filter(
+    (id: string) => id.length > 0
+  );
+  const inferred = references.find(exists) || '';
+
+  // CASO 3: hay versiones pero ninguna referencia utilizable resolvió.
+  if (!inferred) {
+    /*
+     * GAP-H2: distinguir "referencia presente pero colgante" (CASO 2 → not_found)
+     * de "no hay ninguna referencia" (CASO 3 → required). El eslabón fantasma
+     * `ruleset-legacy-v1` que re-siembra la migración no se cuenta como referencia
+     * del operador.
+     */
+    const dangling = references.filter((id: string) => id !== DEFAULT_LEGACY_RULESET_VERSION_ID);
+    if (dangling.length > 0) {
+      throw new RulesetVersionValidationError(
+        `La versión de reglamento referenciada por la edición/categoría no existe en el estado: ${dangling
+          .map((id: string) => `"${id}"`)
+          .join(', ')}.`,
+        'ruleset_version_not_found',
+        422
+      );
+    }
+    throw new RulesetVersionValidationError(
+      'La ronda debe declarar una versión de reglamento utilizable: el estado tiene versiones pero ninguna está activa, bloqueada ni ligada a la edición de la categoría.',
+      'ruleset_version_required',
+      422
+    );
+  }
+
+  return assertUsable(versions.find((rv: any) => rv?.id === inferred));
+}
+
+export class RoundContentConflictError extends JudgePanelDomainError {
+  constructor(
+    message: string,
+    public conflict: {
+      scope: 'round_content';
+      roundId: string;
+      blockingScoreCount: number;
+      blockingScoreIds: string[];
+      resolution: 'isScoreInRound';
+    }
+  ) {
+    super(message, 409);
+    this.name = 'RoundContentConflictError';
   }
 }
 
@@ -692,11 +894,13 @@ export function createRound(
   const categories = (state as any).categories || [];
   let categoryId = payload.categoryId;
   let owningCategoryId: string | undefined;
+  let owningCategory: any;
   let modality: any;
   for (const c of categories) {
     const m = (c.modalities || []).find((mod: any) => mod.id === payload.modalityId);
     if (m) {
       modality = m;
+      owningCategory = c;
       owningCategoryId = c.id;
       if (!categoryId) categoryId = c.id;
       break;
@@ -763,7 +967,16 @@ export function createRound(
     type: payload.type || modality.roundType || 'final',
     sequenceOrder: payload.sequenceOrder ?? (state.rounds.length + 1),
     status: 'draft',
-    rulesetVersionId: payload.rulesetVersionId || modality.rulesetVersionId || 'ruleset-legacy-v1',
+    /*
+     * Step 3G (ADR-3G-011): versión resuelta y VALIDADA, no el valor crudo del
+     * payload. Una versión inexistente o en `draft`/`archived` ya habría lanzado
+     * aquí; nunca llega al snapshot una referencia no reproducible.
+     */
+    rulesetVersionId: resolveRoundRulesetVersionId(
+      payload.rulesetVersionId,
+      owningCategory,
+      state
+    ),
     rubricVersionId: payload.rubricVersionId,
     qualifyingSlots: payload.qualifyingSlots,
     /** Token de concurrencia de la ronda (Step 3F, D7). */
@@ -922,18 +1135,54 @@ export function deleteRound(
   }
 
   const scores = (state as any).scores || [];
-  if (scores.some((s: any) => s.roundId === round.id)) {
-    throw new JudgePanelDomainError(
-      `No se puede eliminar la ronda "${round.name}" porque contiene calificaciones registradas.`,
-      409
+  /*
+   * Step 3G, ADR-3G-007: la pertenencia se resuelve por `isScoreInRound` (la
+   * MISMA regla que usa el cálculo de resultados), no por igualdad ingenua de
+   * `roundId`. Las notas legacy sin `roundId` pertenecen a la ronda legacy por
+   * defecto de su modalidad; borrarla las dejaría sin contexto histórico.
+   *
+   * El participante es obligatorio: sin él, una nota legacy de OTRA modalidad
+   * bloquearía rondas modernas.
+   */
+  const blocking = scores.filter((s: any) => {
+    const participant = (state.dancers || []).find((d: any) => d.id === s.dancerId);
+    if (!participant) {
+      // Nota huérfana: sin participante no hay contexto verificable. Se trata
+      // como bloqueante salvo que declare explícitamente otra ronda.
+      return !s.roundId || s.roundId === round.id;
+    }
+    return isScoreInRound(s, round, state.rounds, participant);
+  }) as any[];
+
+  if (blocking.length > 0) {
+    throw new RoundContentConflictError(
+      `No se puede eliminar la ronda "${round.name}" porque tiene ${blocking.length} calificaciones que le pertenecen.`,
+      {
+        scope: 'round_content',
+        roundId: round.id,
+        blockingScoreCount: blocking.length,
+        blockingScoreIds: blocking.map((s: any) => s.id),
+        resolution: 'isScoreInRound',
+      }
     );
   }
+
+  const legacyNotesInModality = scores.filter((s: any) => {
+    if (s.roundId) return false;
+    const participant = (state.dancers || []).find((d: any) => d.id === s.dancerId);
+    return !participant || participant.modalityId === round.modalityId;
+  }).length;
 
   state.rounds!.splice(roundIndex, 1);
   bumpVersion(state);
   appendAudit(state, actor, 'round_deleted', `Ronda "${round.name}" eliminada.`, {
     roundId,
-    previousValue: round,
+    previousValue: {
+      round,
+      blockingNotes: 0,
+      legacyNotesInModality,
+      resolution: 'isScoreInRound',
+    },
   });
 
   return { deletedId: roundId };
@@ -1305,6 +1554,71 @@ export function deriveRoundQualification(
   if (!results) return undefined;
   const qualifyingSlots = resolveQualifyingSlots(round, snapshot);
   return computeQualification({ round, snapshot, results, qualifyingSlots });
+}
+
+/**
+ * Señal de DERIVA de la cualificación (Step 3G, ADR-3G-008 / DEFERRED-3G-01).
+ *
+ * Compara el CONJUNTO de clasificados del registro congelado con el de la derivación
+ * viva. Es una señal de SOLO LECTURA:
+ * - no asigna ni modifica `isQualified`;
+ * - no muta el registro congelado ni `qualificationHistory`;
+ * - no altera resultados publicados;
+ * - NO expone `assignments` ni `isQualified` (solo el conjunto de identificadores
+ *   que difieren y dos conteos), de modo que no sea una vía de lectura de la
+ *   clasificación viva (GATE-C).
+ *
+ * Un cambio de RANKING sin cambio del conjunto de clasificados NO es deriva.
+ */
+export function computeQualificationDrift(
+  roundId: string,
+  state: AppDatabaseState
+): {
+  present: boolean;
+  qualifiedCountLive: number;
+  qualifiedCountFrozen: number;
+  differsAt: string[];
+} | undefined {
+  const round = getRoundById(roundId, state);
+  if (!round) return undefined;
+
+  const frozen = state.qualifications?.[round.id];
+  if (!frozen) {
+    return {
+      present: false,
+      qualifiedCountLive: 0,
+      qualifiedCountFrozen: 0,
+      differsAt: [],
+    };
+  }
+
+  const derived = deriveRoundQualification(round, state);
+  if (!derived) {
+    return {
+      present: false,
+      qualifiedCountLive: 0,
+      qualifiedCountFrozen: frozen.qualifiedCount,
+      differsAt: [],
+    };
+  }
+
+  const frozenQualified = new Set(
+    (frozen.assignments || []).filter((a) => a.isQualified).map((a) => a.dancerId)
+  );
+  const liveQualified = new Set(
+    (derived.assignments || []).filter((a) => a.isQualified).map((a) => a.dancerId)
+  );
+
+  const differsAt = Array.from(
+    new Set([...frozenQualified, ...liveQualified].filter((id) => frozenQualified.has(id) !== liveQualified.has(id)))
+  ).sort();
+
+  return {
+    present: differsAt.length > 0,
+    qualifiedCountLive: liveQualified.size,
+    qualifiedCountFrozen: frozenQualified.size,
+    differsAt,
+  };
 }
 
 /**

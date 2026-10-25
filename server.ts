@@ -150,12 +150,15 @@ import {
   exitDeliberation,
   computeRoundCanonicalResults,
   deriveRoundQualification,
+  computeQualificationDrift,
   freezeRoundQualification,
   JudgePanelDomainError,
   JudgePanelImmutabilityError,
   QuorumNotSatisfiedError,
   RoundVersionConflictError,
   RoundDeliberationRequiredError,
+  RoundContentConflictError,
+  RulesetVersionValidationError,
 } from './src/services/judgePanelEngine.ts';
 import {
   findScoreIndex,
@@ -170,6 +173,10 @@ import {
 } from './src/server/sqlitePersistence.ts';
 import { StateStore, JsonStateStore } from './src/server/stateStore.ts';
 import { SqliteStateStore } from './src/server/sqliteStateStore.ts';
+import {
+  assertSupportedSchemaVersion,
+  assertSupportedStateKeys,
+} from './src/server/sqliteSchema.ts';
 
 export {
   DatabaseCorruptError,
@@ -752,6 +759,21 @@ function initializeUsers(isProduction: boolean, skipDemoSeed: boolean): ServerUs
 }
 
 export function migrateState(rawState: any, isProduction: boolean, skipDemoSeed: boolean): ServerDatabaseState {
+  /*
+   * Step 3G (ADR-3G-014a/b y ADR-3G-005): la guardia corre en la ENTRADA.
+   *
+   * Antes, `migrateStateV1ToV2` solo retornaba temprano con `schemaVersion === 2`;
+   * un estado V3 o V4 entraba en la síntesis legacy, se reescribía como V2 y el
+   * siguiente `persist()` guardaba en disco rondas, rúbrica y reglamento inventados.
+   * Y una clave fuera de la whitelist se descartaba en silencio al construir `base`.
+   * Ahora ambas cosas fallan cerrado antes de sintetizar nada: el archivo no se
+   * reescribe y el arranque se detiene con diagnóstico.
+   */
+  if (rawState && typeof rawState === 'object' && !Array.isArray(rawState)) {
+    assertSupportedStateKeys(rawState);
+    assertSupportedSchemaVersion(rawState);
+  }
+
   let users: ServerUser[] = [];
 
   if (Array.isArray(rawState.users)) {
@@ -926,7 +948,22 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       ...cleanState,
       // GATE-A: la configuración de rondas se entrega completa a la mesa de control y
       // recortada a los jueces (cupos de clasificación, metadatos, quórum, versión).
-      rounds: (appState.rounds || []).map((r) => sanitizeRoundForRole(r, role || 'judge')),
+      rounds: (appState.rounds || []).map((r) =>
+        sanitizeRoundForRole(r, role || 'judge', resolveRoundAdditionalMedalists(r, appState.categories))
+      ),
+      /*
+       * El mapa de snapshots ALSO se recorta: sin esto, el snapshot completo
+       * (rúbrica, escala, penalizaciones, cuórum congelado, cupos, regla de corte y
+       * metadatos) llegaría al juez por esta vía y anularía el recorte de `rounds`.
+       */
+      roundSnapshots: Object.fromEntries(
+        Object.entries(appState.roundSnapshots || {}).map(([roundId, snapshot]) => [
+          roundId,
+          sanitizeSnapshotForRole(snapshot, role || 'judge'),
+        ])
+      ),
+      categories: sanitizeCategoriesForRole(appState.categories, role || 'judge'),
+      editions: sanitizeEditionsForRole(appState.editions, role || 'judge'),
       // La clasificación de una ronda no se vuelca en el estado compartido: el juez
       // consulta la de SU ronda por el endpoint de cualificación, con autorización.
       qualifications:
@@ -4068,6 +4105,30 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
 
       appState.dancers[dancerIdx] = updatedDancer;
       appState.version = (appState.version || 0) + 1;
+      /*
+       * Step 3G (ADR-3G-009): la confirmación/revocación de una ausencia OFICIAL es
+       * una decisión administrativa que cambiaba el estado sin dejar traza. El log
+       * histórico ya contenía `official_absence_confirmed` (fuera del tipo); ahora
+       * se emite con actor, motivo y estado antes/después.
+       */
+      appendAuditEntry(appState, {
+        participantId: targetDancer.id,
+        userId: req.sessionUser!.userId,
+        userName: req.sessionUser!.name,
+        userRole: req.sessionUser!.role,
+        action: 'official_absence_confirmed',
+        details: confirmed
+          ? `La mesa de control confirmó la ausencia oficial de ${targetDancer.id}. Motivo: ${trimmedReason}`
+          : `La mesa de control revocó la ausencia oficial de ${targetDancer.id}. Motivo: ${trimmedReason}`,
+        previousValue: currentRecord
+          ? {
+              confirmed: currentRecord.confirmed,
+              confirmedAt: currentRecord.confirmedAt,
+              reason: currentRecord.reason,
+            }
+          : null,
+        newValue: { confirmed, confirmedAt: now, reason: trimmedReason },
+      });
       persistState();
 
       res.json({ success: true, dancer: updatedDancer, version: appState.version });
@@ -4719,6 +4780,22 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       }
 
       /*
+       * Step 3G (ADR-3G-014c): la restauración aplica la MISMA guardia de esquema y
+       * whitelist que la carga. Un respaldo con versión desconocida degradaba a la
+       * síntesis legacy y se persistía como si fuera válido.
+       */
+      try {
+        assertSupportedStateKeys(incoming);
+        assertSupportedSchemaVersion(incoming);
+      } catch (guardErr: any) {
+        res.status(400).json({
+          error: guardErr?.message || 'El respaldo no cumple el contrato de estado.',
+          code: guardErr?.code || 'unsupported_state',
+        });
+        return;
+      }
+
+      /*
        * P0-4: restauración segura.
        *
        * Antes, si el respaldo no traía `users`, `migrateState` sembraba las cuentas demo
@@ -5366,7 +5443,12 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         res.status(404).json({ error: `La competencia "${req.params.id}" no existe.` });
         return;
       }
-      res.json({ competition: comp });
+      // §8.5.3: el endpoint suelto aplica el mismo perfil que el estado compartido.
+      const [sanitized] = sanitizeCompetitionsForRole(
+        [comp],
+        req.sessionUser?.role || 'judge'
+      );
+      res.json({ competition: sanitized });
     }
   );
 
@@ -5464,7 +5546,10 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
     requireAuth as any,
     (req: AuthenticatedRequest, res: Response) => {
       const editions = (appState.editions || []).filter((e) => e.competitionId === req.params.competitionId);
-      res.json({ editions });
+      // §8.5.3: mismo perfil de visibilidad que el estado compartido.
+      res.json({
+        editions: sanitizeEditionsForRole(editions, req.sessionUser?.role || 'judge'),
+      });
     }
   );
 
@@ -5512,7 +5597,11 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         res.status(404).json({ error: `La edición "${req.params.id}" no existe.` });
         return;
       }
-      res.json({ edition });
+      const [sanitizedEdition] = sanitizeEditionsForRole(
+        [edition],
+        req.sessionUser?.role || 'judge'
+      );
+      res.json({ edition: sanitizedEdition });
     }
   );
 
@@ -6072,7 +6161,20 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
           rulesetVersionId: typeof req.query.rulesetVersionId === 'string' ? req.query.rulesetVersionId : undefined,
           roundId: typeof req.query.roundId === 'string' ? req.query.roundId : undefined,
         });
-        res.json({ resolved: resolution });
+        /*
+         * §8.5.3 / ADR-3G-016: el endpoint de resolución entrega configuración de mesa.
+         * A un juez se le aplica el mismo perfil que al resto del estado (sin
+         * `additionalMedalists` ni `metadata` de la edición).
+         */
+        const role = req.sessionUser?.role || 'judge';
+        const safeResolution = {
+          ...resolution,
+          edition:
+            resolution.edition && isAdminRole(role)
+              ? resolution.edition
+              : sanitizeEditionsForRole([resolution.edition], role)[0],
+        };
+        res.json({ resolved: safeResolution });
       } catch (err: any) {
         res.status(getDomainErrorStatus(err)).json({ error: err?.message || String(err) });
       }
@@ -6796,6 +6898,25 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       });
       return;
     }
+    if (err instanceof RoundContentConflictError) {
+      res.status(409).json({
+        error: err.message,
+        code: 'round_content_conflict',
+        conflict: err.conflict,
+      });
+      return;
+    }
+    /*
+     * Step 3G (WS-H, ADR-3G-011): códigos estables para que el cliente distinga
+     * "no existe" (422), "no utilizable" (409) y "requerida" (422).
+     */
+    if (err instanceof RulesetVersionValidationError) {
+      res.status(err.statusCode).json({
+        error: err.message,
+        code: err.code,
+      });
+      return;
+    }
     res
       .status((err as any)?.statusCode || getDomainErrorStatus(err))
       .json({ error: err?.message || String(err) });
@@ -6877,7 +6998,9 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         }
         const role = req.sessionUser!.role;
         res.json({
-          rounds: rounds.map((r) => sanitizeRoundForRole(r, role)),
+          rounds: rounds.map((r) =>
+            sanitizeRoundForRole(r, role, resolveRoundAdditionalMedalists(r, appState.categories))
+          ),
           total: rounds.length,
         });
       } catch (err: any) {
@@ -6918,7 +7041,13 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
           res.status(404).json({ error: `La ronda "${req.params.id}" no existe.` });
           return;
         }
-        res.json({ round: sanitizeRoundForRole(round, req.sessionUser!.role) });
+        res.json({
+          round: sanitizeRoundForRole(
+            round,
+            req.sessionUser!.role,
+            resolveRoundAdditionalMedalists(round, appState.categories)
+          ),
+        });
       } catch (err: any) {
         respondWithRoundError(res, err);
       }
@@ -6972,10 +7101,11 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
     }
   );
 
-  // Obtener panel de jurados efectivo de la ronda
+  // Obtener panel de jurados efectivo de la ronda (Step 3G, ADR-3G-002: admin-only)
   app.get(
     '/api/rounds/:id/panel',
     requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
     (req: AuthenticatedRequest, res: Response) => {
       try {
         const resolved = resolveEffectiveRoundPanel(req.params.id, appState);
@@ -7037,10 +7167,11 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
     }
   );
 
-  // Obtener especificación de quórum de la ronda
+  // Obtener especificación de quórum de la ronda (Step 3G, ADR-3G-002: admin-only)
   app.get(
     '/api/rounds/:id/quorum',
     requireAuth as any,
+    requireRole('admin', 'superadmin') as any,
     (req: AuthenticatedRequest, res: Response) => {
       try {
         const round = getRoundById(req.params.id, appState);
@@ -7087,14 +7218,41 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
     }
   );
 
-  // Evaluar estado en vivo de quórum
+  /*
+   * Evaluar estado en vivo de cuórum (Step 3G, ADR-3G-002).
+   *
+   * Para la mesa de control: payload completo.
+   * Para un juez: SOLO el miembro del panel efectivo recibe un payload MÍNIMO
+   * (progreso, sin umbral ni qué jueces faltan), y se conserva el sobre
+   * `{ quorumStatus: { … } }` porque es la forma vigente.
+   */
   app.get(
     '/api/rounds/:id/quorum/status',
     requireAuth as any,
     (req: AuthenticatedRequest, res: Response) => {
       try {
         const status = evaluateRoundQuorumStatus(req.params.id, appState);
-        res.json({ quorumStatus: status });
+        const role = req.sessionUser!.role;
+        if (isAdminRole(role)) {
+          res.json({ quorumStatus: status });
+          return;
+        }
+        const effectivePanel = resolveEffectiveRoundPanel(req.params.id, appState).panel;
+        if (!effectivePanel.assignedJudgeIds.includes(req.sessionUser!.userId)) {
+          res.status(403).json({
+            error: 'Solo los jueces del panel de esta ronda pueden consultar su progreso de quórum.',
+          });
+          return;
+        }
+        res.json({
+          quorumStatus: {
+            quorumReached: status.quorumReached,
+            // Solo jueces ASIGNADOS: `evaluatedJudgeCount` incluye no asignados.
+            evaluatedAssignedJudgeCount: status.evaluatedAssignedJudgeCount,
+            assignedJudgeCount: status.assignedJudgeCount,
+            roundStatus: status.roundStatus,
+          },
+        });
       } catch (err: any) {
         respondWithRoundError(res, err);
       }
@@ -7274,9 +7432,27 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
    * regla de quórum y token de versión) NO se expone a los jueces: no se
    * expone configuración "meramente porque existe".
    */
-  function sanitizeRoundForRole(round: any, role: string): any {
-    if (!round || role === 'admin' || role === 'superadmin') return round;
+  function isAdminRole(role: string): boolean {
+    return role === 'admin' || role === 'superadmin';
+  }
+
+  /**
+   * Perfil de visibilidad de una ronda (Step 3G, ADR-3G-002/015).
+   *
+   * Se OCULTA la configuración de la mesa de control: cuórum, cupos de
+   * clasificación, regla de corte, medallistas adicionales, metadatos, versión
+   * (token de concurrencia), historial de publicaciones y designaciones internas.
+   *
+   * Se CONSERVA la MEMBRESÍA del panel (`assignedJudgeIds`): el cliente la usa
+   * para calcular el podio (`resolvePanelForModalityFromRounds` devuelve `[]` si
+   * el snapshot no trae panel → el podio del juez puntuaría 0), para los votos de
+   * empate y para las citaciones de debate. Recortarla ROMPERÍA la aplicación.
+   */
+  function sanitizeRoundForRole(round: any, role: string, effectiveAdditionalMedalists?: number): any {
+    if (!round || isAdminRole(role)) return round;
     const sanitized = { ...round };
+    // Hardening: nunca propagar un `medalScope` que llegara persistido por otra vía.
+    delete sanitized.medalScope;
     delete sanitized.qualifyingSlots;
     delete sanitized.metadata;
     delete sanitized.version;
@@ -7284,16 +7460,140 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
     if (sanitized.judgePanel && typeof sanitized.judgePanel === 'object') {
       sanitized.judgePanel = { ...sanitized.judgePanel };
       delete sanitized.judgePanel.quorum;
+      delete sanitized.judgePanel.headJudgeId;
+      delete sanitized.judgePanel.authorizedPenaltyJudgeIds;
     }
     if (sanitized.snapshot && typeof sanitized.snapshot === 'object') {
-      // El snapshot conserva la rúbrica, la escala y las penalizaciones (el juez
-      // necesita calificar con ellas), pero la configuración de CUALIFICACIÓN sigue
-      // reservada a la mesa de control.
-      sanitized.snapshot = { ...sanitized.snapshot };
-      delete sanitized.snapshot.qualifyingSlots;
-      delete sanitized.snapshot.qualificationRule;
+      sanitized.snapshot = sanitizeSnapshotForRole(sanitized.snapshot, role);
+    }
+    /*
+     * Step 3G, AC-3G-23 / ADR-3G-016 (decisión del operador, opción "c"): el juez NO
+     * recibe la configuración `additionalMedalists`, pero SÍ un valor DERIVADO que su
+     * cliente necesita para no romperse: el techo de puestos premiados. Sin él, un
+     * empate en el último puesto con medalla se clasificaría como "fuera de premios"
+     * y el juez perdería los botones de voto y el cuadro de honor.
+     */
+    if (typeof effectiveAdditionalMedalists === 'number' && Number.isFinite(effectiveAdditionalMedalists)) {
+      sanitized.medalScope = {
+        lastAwardedRank: 3 + Math.max(0, Math.trunc(effectiveAdditionalMedalists)),
+      };
     }
     return sanitized;
+  }
+
+  /**
+   * Ámbito de puestos premiados efectivo de una ronda, con la MISMA jerarquía que
+   * usa `roundResults` (snapshot → modalidad → categoría → 0). Se calcula ANTES de
+   * recortar el snapshot para poder derivar `medalScope` sin exponer la configuración.
+   */
+  function resolveRoundAdditionalMedalists(round: any, categories: any[]): number | undefined {
+    if (!round) return undefined;
+    const snapshotValue = round?.snapshot?.additionalMedalists;
+    if (typeof snapshotValue === 'number' && Number.isFinite(snapshotValue)) return snapshotValue;
+    const cats = Array.isArray(categories) ? categories : [];
+    const category =
+      cats.find((c: any) => c.id === round.categoryId) ||
+      cats.find((c: any) => (c.modalities || []).some((m: any) => m.id === round.modalityId));
+    if (!category) return undefined;
+    const modality = (category.modalities || []).find((m: any) => m.id === round.modalityId);
+    if (modality && typeof modality.additionalMedalists === 'number') return modality.additionalMedalists;
+    if (typeof category.additionalMedalists === 'number') return category.additionalMedalists;
+    return 0;
+  }
+
+  /**
+   * Perfil de visibilidad de un snapshot congelado (Step 3G, ADR-3G-002).
+   *
+   * El juez conserva rúbrica, escala, penalizaciones, tipo/nombre de la ronda y
+   * la MEMBRESÍA congelada del panel; se le ocultan la configuración de
+   * cualificación, los medallistas adicionales, los metadatos y las designaciones.
+   */
+  function sanitizeSnapshotForRole(snapshot: any, role: string): any {
+    if (!snapshot || isAdminRole(role)) return snapshot;
+    const sanitized = { ...snapshot };
+    delete sanitized.qualifyingSlots;
+    delete sanitized.qualificationRule;
+    delete sanitized.additionalMedalists;
+    delete sanitized.metadata;
+    if (sanitized.judgePanel && typeof sanitized.judgePanel === 'object') {
+      sanitized.judgePanel = { ...sanitized.judgePanel };
+      delete sanitized.judgePanel.quorum;
+      delete sanitized.judgePanel.headJudgeId;
+      delete sanitized.judgePanel.authorizedPenaltyJudgeIds;
+    }
+    return sanitized;
+  }
+
+  /**
+   * Perfil de visibilidad de categorías y modalidades (Step 3G, ADR-3G-002).
+   *
+   * `assignedJudgeIds` es MEMBRESÍA (se conserva); `additionalMedalists` es
+   * configuración de la mesa (se recorta).
+   */
+  function sanitizeCategoriesForRole(categories: any, role: string): any {
+    if (!Array.isArray(categories) || isAdminRole(role)) return categories;
+    return categories.map((category: any) => {
+      const sanitized = { ...category };
+      // Hardening (P2): nunca propagar un `medalScope` escrito por el cliente; se re-deriva.
+      delete sanitized.medalScope;
+      // ADR-3G-016: el ámbito de premios se entrega DERIVADO, nunca la configuración.
+      // Se calcula aquí para cubrir la ruta sin `Round` (modalidad legacy importada),
+      // donde el cliente cae al nivel de modalidad/categoría.
+      if (typeof category.additionalMedalists === 'number' && Number.isFinite(category.additionalMedalists)) {
+        sanitized.medalScope = {
+          lastAwardedRank: 3 + Math.max(0, Math.trunc(category.additionalMedalists)),
+        };
+      }
+      delete sanitized.additionalMedalists;
+      // §8.5.3: los campos de configuración restantes también se recortan.
+      delete sanitized.metadata;
+      if (Array.isArray(sanitized.modalities)) {
+        sanitized.modalities = sanitized.modalities.map((modality: any) => {
+          const cleanModality = { ...modality };
+          delete cleanModality.medalScope;
+          if (
+            typeof modality.additionalMedalists === 'number' &&
+            Number.isFinite(modality.additionalMedalists)
+          ) {
+            cleanModality.medalScope = {
+              lastAwardedRank: 3 + Math.max(0, Math.trunc(modality.additionalMedalists)),
+            };
+          }
+          delete cleanModality.additionalMedalists;
+          delete cleanModality.metadata;
+          return cleanModality;
+        });
+      }
+      return sanitized;
+    });
+  }
+
+  /**
+   * Perfil de visibilidad de ediciones (Step 3G, ADR-3G-002).
+   */
+  function sanitizeEditionsForRole(editions: any, role: string): any {
+    if (!Array.isArray(editions) || isAdminRole(role)) return editions;
+    return editions.map((edition: any) => {
+      const sanitized = { ...edition };
+      delete sanitized.additionalMedalists;
+      delete sanitized.metadata;
+      return sanitized;
+    });
+  }
+
+  /**
+   * Perfil de visibilidad de competiciones (Step 3G, §8.5.3). Hoy `CompetitionProfile`
+   * no tiene configuración de mesa, pero el saneo se aplica igual para que un campo
+   * futuro no se filtre por omisión.
+   */
+  function sanitizeCompetitionsForRole(competitions: any, role: string): any {
+    if (!Array.isArray(competitions) || isAdminRole(role)) return competitions;
+    return competitions.map((competition: any) => {
+      const sanitized = { ...competition };
+      delete sanitized.additionalMedalists;
+      delete sanitized.metadata;
+      return sanitized;
+    });
   }
 
   // Marcar la ronda como READY (configuración validada)
@@ -7403,6 +7703,13 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
            */
           qualification: frozen || null,
           derived: frozen ? null : derived || null,
+          /*
+           * Señal de DERIVA (Step 3G, ADR-3G-008): SOLO LECTURA y solo para la mesa
+           * de control. No contiene `assignments` ni `isQualified`: es un aviso de
+           * que el registro congelado y la derivación viva discrepan en el CONJUNTO
+           * de clasificados. La vía de resolución es la REAPERTURA, no un recálculo.
+           */
+          drift: isAdmin ? computeQualificationDrift(round.id, appState) || null : undefined,
           sourceSnapshotRef:
             (round.snapshot || appState.roundSnapshots?.[round.id])?.roundId || null,
         });

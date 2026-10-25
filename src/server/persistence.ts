@@ -12,6 +12,14 @@ import type {
   Round,
 } from '../types/domain.ts';
 import { INITIAL_PENALTY_DEFINITIONS } from '../types/scoring.ts';
+import { assertSupportedSchemaVersion, assertSupportedStateKeys } from './sqliteSchema.ts';
+
+/*
+ * La validación de fechas ISO vive en un módulo propio para no crear un ciclo
+ * `persistence ↔ sqliteSchema` (Step 3G, WS-B). Se re-exporta para conservar la
+ * API pública histórica.
+ */
+export { isValidIsoDateString } from './dateValidation.ts';
 
 export class DatabaseCorruptError extends Error {
   constructor(message: string) {
@@ -296,51 +304,41 @@ export function restoreDatabaseFromBackup(backupPath: string, targetPath: string
     throw new Error(`El archivo de respaldo no existe: ${backupPath}`);
   }
 
-  // Verify backup syntax before restoring
+  // Verify backup syntax and CONTRACT before restoring (Step 3G, ADR-3G-014d).
   const backupContent = fs.readFileSync(backupPath, 'utf-8');
+  let parsedBackup: any;
   try {
-    JSON.parse(backupContent);
+    parsedBackup = JSON.parse(backupContent);
   } catch (err: any) {
     throw new DatabaseCorruptError(`El respaldo en "${backupPath}" está corrupto: ${err?.message || err}`);
   }
+  if (!parsedBackup || typeof parsedBackup !== 'object' || Array.isArray(parsedBackup)) {
+    throw new DatabaseCorruptError(`El respaldo en "${backupPath}" no contiene un objeto de estado válido.`);
+  }
+  /*
+   * Un respaldo con versión de esquema desconocida o claves fuera del contrato no se
+   * escribe nunca: el `migrateState` posterior podría truncarlo en silencio.
+   */
+  assertSupportedStateKeys(parsedBackup);
+  assertSupportedSchemaVersion(parsedBackup);
 
-  // If target already exists, make pre-restore safety backup
+  /*
+   * Si el destino ya existe, el respaldo de seguridad es OBLIGATORIO. Antes se
+   * ignoraba el resultado de `createDatabaseBackup`: un fallo dejaba la restauración
+   * seguir sin red de recuperación.
+   */
   if (fs.existsSync(targetPath)) {
-    createDatabaseBackup(targetPath);
+    const safetyBackup = createDatabaseBackup(targetPath);
+    if (!safetyBackup) {
+      throw new Error(
+        `No se pudo crear el respaldo de seguridad previo a restaurar "${targetPath}". ` +
+          'La restauración se cancela para no perder el estado vigente.'
+      );
+    }
   }
 
   atomicWriteFileSync(targetPath, backupContent);
   return computeFileHash(targetPath) === computeFileHash(backupPath);
-}
-
-/**
- * Valida si una cadena corresponde a una fecha ISO 8601 válida y calendáricamente posible.
- * Rechaza cadenas arbitrarias y fechas imposibles (ej. 31 de febrero o mes 13).
- */
-export function isValidIsoDateString(str: any): boolean {
-  if (typeof str !== 'string' || str.trim().length === 0) return false;
-  const isoRegex = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d+))?(?:Z|([+-]\d{2}:?\d{2}))?$/i;
-  const match = str.match(isoRegex);
-  if (!match) return false;
-
-  const year = parseInt(match[1], 10);
-  const month = parseInt(match[2], 10);
-  const day = parseInt(match[3], 10);
-  const hour = parseInt(match[4], 10);
-  const minute = parseInt(match[5], 10);
-  const second = parseInt(match[6], 10);
-
-  if (month < 1 || month > 12) return false;
-  if (day < 1 || day > 31) return false;
-  if (hour < 0 || hour > 23) return false;
-  if (minute < 0 || minute > 59) return false;
-  if (second < 0 || second > 59) return false;
-
-  const daysInMonth = new Date(Date.UTC(year, month, 0)).getUTCDate();
-  if (day > daysInMonth) return false;
-
-  const parsed = Date.parse(str);
-  return Number.isFinite(parsed);
 }
 
 /**
@@ -357,7 +355,10 @@ export function isValidIsoDateString(str: any): boolean {
  */
 export function migrateStateV1ToV2(state: any): any {
   if (!state || typeof state !== 'object' || Array.isArray(state)) return state;
-  if (state.schemaVersion === 2) return state;
+  // ADR-3G-005: un estado ya migrado (V2 o V3) NO debe volver a sintetizar colecciones
+  // legacy. El guard anterior (`=== 2`) dejaba pasar V3 y re-sembraba rondas/rúbricas
+  // cuando la colección estaba vacía, resucitando datos borrados.
+  if (typeof state.schemaVersion === 'number' && state.schemaVersion >= 2) return state;
 
   const migrated = { ...state, schemaVersion: 2 };
 

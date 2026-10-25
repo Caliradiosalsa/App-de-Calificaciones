@@ -10,8 +10,27 @@ import {
   atomicWriteFileSync,
   DatabaseCorruptError,
   DatabaseReadError,
-  isValidIsoDateString,
 } from './persistence.ts';
+import {
+  isHistoricalScoreRecord,
+  validateHistoricalScoreRecord,
+  validateScoreSubmission,
+  SUPPORTED_STATE_KEYS,
+  assertSupportedStateKeys,
+  assertSupportedSchemaVersion,
+  assertDeepStateEquality,
+  detectStateLayout,
+  diffStates,
+  ensureProjectionSchema,
+  normalizeStateForComparison,
+  projectionTableNames,
+  readRelationalProjection,
+  SqliteExportVetoError,
+  SqliteFidelityError,
+  SqliteProjectionError,
+  SqliteTargetNotMigratableError,
+  writeRelationalProjection,
+} from './sqliteSchema.ts';
 
 let cachedDatabaseSync: any = null;
 
@@ -60,147 +79,69 @@ export interface MigrateSqliteOptions {
 }
 
 /**
- * Determina si un registro de calificación corresponde a la ruta histórica (por criterio).
- * En versiones anteriores de DanzaJuez, las notas se persistían por criterio individual con
- * `criterionId` (o `criterion_id`), a diferencia del contrato actual consolidado `ScoreSubmission`.
+ * Migra un archivo JSON de base de datos a SQLite de manera atómica y verificada.
+ * Carga DatabaseSync de forma diferida sin penalizar entornos donde SQLite no esté disponible.
  */
-export function isHistoricalScoreRecord(score: any): boolean {
-  if (!score || typeof score !== 'object') return false;
-  return 'criterionId' in score || 'criterion_id' in score;
+
+export interface ExportSqliteOptions {
+  /**
+   * Autoriza sobrescribir el destino cuando coincide con el hash de la fuente de
+   * verdad registrada (ADR-3G-006). Sin esto, el veto es la respuesta por defecto.
+   */
+  allowOverwriteSourceOfTruth?: boolean;
+  /** SHA-256 esperado del JSON de origen; prevalece sobre `_metadata.source_hash`. */
+  expectedSourceHash?: string;
+  /**
+   * Fuerza la lectura de la vía RELACIONAL ignorando `state_snapshot`. Es la única
+   * forma de verificar fidelidad: si se leyera el blob, la comparación sería trivial.
+   */
+  ignoreSnapshot?: boolean;
 }
 
-/**
- * Valida un registro de calificación histórica (Ruta B - Registros Históricos).
- */
-export function validateHistoricalScoreRecord(s: any): {
-  id: string;
-  dancerId: string;
-  judgeId: string;
-  criterionId: string;
-  score: number;
-} {
-  const missing: string[] = [];
-  if (!s || typeof s !== 'object') {
-    throw new Error(`Registro histórico de calificación no es un objeto válido: ${JSON.stringify(s)}`);
-  }
-  if (!s.id || typeof s.id !== 'string' || s.id.trim().length === 0) missing.push('id');
-  const dancerId = s.dancerId || s.dancer_id;
-  if (!dancerId || typeof dancerId !== 'string' || dancerId.trim().length === 0) missing.push('dancerId');
-  const judgeId = s.judgeId || s.judge_id;
-  if (!judgeId || typeof judgeId !== 'string' || judgeId.trim().length === 0) missing.push('judgeId');
-  const criterionId = s.criterionId || s.criterion_id;
-  if (!criterionId || typeof criterionId !== 'string' || criterionId.trim().length === 0) missing.push('criterionId');
-  if (s.score === undefined || typeof s.score !== 'number' || !Number.isFinite(s.score)) missing.push('score');
-
-  if (missing.length > 0) {
-    throw new Error(
-      `Registro histórico de calificación inválido: faltan campos obligatorios (${missing.join(', ')}) en ${JSON.stringify(s)}`
-    );
-  }
-
-  return {
-    id: String(s.id),
-    dancerId: String(dancerId),
-    judgeId: String(judgeId),
-    criterionId: String(criterionId),
-    score: Number(s.score),
-  };
+export interface MigrateSqliteResult {
+  backupPath: string;
+  sqlitePath: string;
+  tableCounts: Record<string, number>;
+  /** SHA-256 del JSON de origen congelado al inicio de la migración. */
+  sourceHash: string;
+  /** Claves del estado preservadas (conjunto exacto del origen). */
+  stateKeys: string[];
 }
 
-/**
- * Valida un registro de calificación actual según el contrato de dominio ScoreSubmission (Ruta A).
- */
-export function validateScoreSubmission(s: any): {
-  id: string;
-  dancerId: string;
-  judgeId: string;
-  judgeName: string;
-  criteriaScores: Record<string, number>;
-  penalty: number;
-  totalCriteria: number;
-  finalScore: number;
-  timestamp: string;
-  confirmed: boolean;
-  revision: number | null;
-} {
-  const missing: string[] = [];
-  if (!s || typeof s !== 'object') {
-    throw new Error(`Calificación ScoreSubmission no es un objeto válido: ${JSON.stringify(s)}`);
-  }
-  if (!s.id || typeof s.id !== 'string' || s.id.trim().length === 0) missing.push('id');
-  if (!s.dancerId || typeof s.dancerId !== 'string' || s.dancerId.trim().length === 0) missing.push('dancerId');
-  if (!s.judgeId || typeof s.judgeId !== 'string' || s.judgeId.trim().length === 0) missing.push('judgeId');
-  if (!s.judgeName || typeof s.judgeName !== 'string' || s.judgeName.trim().length === 0) missing.push('judgeName');
+function sha256OfContent(content: string | Buffer): string {
+  return crypto.createHash('sha256').update(content).digest('hex');
+}
 
-  if (!s.criteriaScores || typeof s.criteriaScores !== 'object' || Array.isArray(s.criteriaScores)) {
-    missing.push('criteriaScores');
-  } else {
-    for (const [cId, val] of Object.entries(s.criteriaScores)) {
-      if (typeof val !== 'number' || !Number.isFinite(val)) {
-        missing.push(`criteriaScores[${cId}] (debe ser número finito)`);
-      }
+function removeTempArtifacts(tempSqlitePath: string): void {
+  for (const p of [tempSqlitePath, `${tempSqlitePath}-wal`, `${tempSqlitePath}-shm`]) {
+    if (fs.existsSync(p)) {
+      try {
+        fs.unlinkSync(p);
+      } catch {}
     }
   }
-
-  if (s.penalty === undefined || typeof s.penalty !== 'number' || !Number.isFinite(s.penalty) || s.penalty < 0) {
-    missing.push('penalty (debe ser número finito >= 0)');
-  }
-  if (s.totalCriteria === undefined || typeof s.totalCriteria !== 'number' || !Number.isFinite(s.totalCriteria)) {
-    missing.push('totalCriteria (debe ser número finito)');
-  }
-  if (s.finalScore === undefined || typeof s.finalScore !== 'number' || !Number.isFinite(s.finalScore)) {
-    missing.push('finalScore (debe ser número finito)');
-  }
-  if (!s.timestamp || typeof s.timestamp !== 'string' || !isValidIsoDateString(s.timestamp)) {
-    missing.push('timestamp (debe ser una fecha ISO válida)');
-  }
-  if (typeof s.confirmed !== 'boolean') {
-    missing.push('confirmed (debe ser booleano)');
-  }
-
-  if (s.revision !== undefined) {
-    if (typeof s.revision !== 'number' || !Number.isFinite(s.revision)) {
-      missing.push('revision (si está presente debe ser número finito)');
-    }
-  }
-
-  if (missing.length > 0) {
-    throw new Error(
-      `Calificación ScoreSubmission inválida: faltan campos obligatorios (${missing.join(', ')}) en ${JSON.stringify(s)}`
-    );
-  }
-
-  const revision = s.revision !== undefined ? Number(s.revision) : null;
-
-  return {
-    id: String(s.id),
-    dancerId: String(s.dancerId),
-    judgeId: String(s.judgeId),
-    judgeName: String(s.judgeName),
-    criteriaScores: s.criteriaScores,
-    penalty: Number(s.penalty),
-    totalCriteria: Number(s.totalCriteria),
-    finalScore: Number(s.finalScore),
-    timestamp: String(s.timestamp),
-    confirmed: s.confirmed,
-    revision,
-  };
 }
 
 /**
  * Migra un archivo JSON de base de datos a SQLite de manera atómica y verificada.
- * Carga DatabaseSync de forma diferida sin penalizar entornos donde SQLite no esté disponible.
+ *
+ * Paso 3G (ADR-3G-003/005/006):
+ * 1. Lee el JSON UNA sola vez y congela sus bytes (estado, respaldo y hash salen de ahí).
+ * 2. Valida whitelist de claves y `schemaVersion` ANTES de crear nada.
+ * 3. Rechaza un destino existente (`sqlite_target_not_migratable`).
+ * 4. Proyecta en una transacción y verifica por IGUALDAD PROFUNDA leyendo las tablas.
+ * 5. Solo entonces escribe el blob canónico y renombra el temporal.
  */
 export function migrateJsonToSqlite(
   jsonPath: string,
   sqlitePath: string,
   options?: MigrateSqliteOptions
-): { backupPath: string; sqlitePath: string; tableCounts: Record<string, number> } {
+): MigrateSqliteResult {
   if (!fs.existsSync(jsonPath)) {
     throw new Error(`El archivo JSON de origen no existe: ${jsonPath}`);
   }
 
-  // Verificar sintaxis y legibilidad del JSON de origen
+  // 1. Lectura ÚNICA: estado, hash y respaldo proceden de los mismos bytes.
   let raw: string;
   try {
     raw = fs.readFileSync(jsonPath, 'utf-8');
@@ -223,13 +164,33 @@ export function migrateJsonToSqlite(
     throw new DatabaseCorruptError(`El archivo JSON de origen no es un objeto válido: ${jsonPath}`);
   }
 
-  // 1. Crear respaldo verificado previo a la migración
+  // 2. Guardias de ENTRADA (antes de crear backup, temporales o base).
+  assertSupportedStateKeys(sourceState);
+  assertSupportedSchemaVersion(sourceState);
+  const stateLayout = detectStateLayout(sourceState);
+  const sourceHash = sha256OfContent(raw);
+
+  // 3. Destino existente: la migración no reconstruye una base en uso.
+  if (fs.existsSync(sqlitePath) && fs.statSync(sqlitePath).size > 0) {
+    throw new SqliteTargetNotMigratableError(
+      sqlitePath,
+      'ya existe y no está vacío. Migrar sobre una base existente puede dejarla sin su ' +
+        'tabla canónica (el renombrado sustituiría el archivo). Use una ruta nueva o restaure un respaldo.'
+    );
+  }
+
+  // 4. Respaldo verificado, con el MISMO hash que los bytes congelados.
   const backupPath = createDatabaseBackup(jsonPath);
   if (!backupPath) {
     throw new Error(`No se pudo crear el respaldo verificado previo a la migración SQLite para "${jsonPath}".`);
   }
+  if (computeFileHash(backupPath) !== sourceHash) {
+    throw new Error(
+      'El respaldo creado no coincide con los bytes leídos del origen: el archivo cambió durante la migración. ' +
+        'Se cancela sin crear la base SQLite.'
+    );
+  }
 
-  // 2. Ejecutar migración utilizando un archivo SQLite temporal
   const dir = path.dirname(sqlitePath);
   if (!fs.existsSync(dir)) {
     fs.mkdirSync(dir, { recursive: true });
@@ -246,7 +207,6 @@ export function migrateJsonToSqlite(
 
   try {
     db = new DatabaseSync(tempSqlitePath);
-
     db.exec(`
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
@@ -254,533 +214,63 @@ export function migrateJsonToSqlite(
       PRAGMA foreign_keys = ON;
     `);
 
-    // Inicializar Esquema
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS _metadata (
-        key TEXT PRIMARY KEY,
-        value TEXT NOT NULL
-      );
+    ensureProjectionSchema(db);
 
-      CREATE TABLE IF NOT EXISTS users (
-        id TEXT PRIMARY KEY,
-        username TEXT NOT NULL UNIQUE,
-        name TEXT NOT NULL,
-        role TEXT NOT NULL,
-        judge_index INTEGER,
-        password_hash TEXT,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS categories (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        category_order INTEGER,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS criteria (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        criterion_order INTEGER,
-        active INTEGER,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS dancers (
-        id TEXT PRIMARY KEY,
-        name TEXT NOT NULL,
-        bib_number TEXT,
-        category_id TEXT,
-        modality_id TEXT,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS scores (
-        id TEXT PRIMARY KEY,
-        dancer_id TEXT NOT NULL,
-        judge_id TEXT NOT NULL,
-        total_criteria REAL,
-        penalty REAL,
-        final_score REAL,
-        revision INTEGER,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS podium_votes (
-        id TEXT PRIMARY KEY,
-        round_key TEXT NOT NULL,
-        judge_id TEXT NOT NULL,
-        approved INTEGER NOT NULL,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS debate_messages (
-        id TEXT PRIMARY KEY,
-        round_key TEXT,
-        user_id TEXT NOT NULL,
-        user_role TEXT,
-        message TEXT NOT NULL,
-        created_at TEXT NOT NULL,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS judge_active_dancers (
-        judge_id TEXT PRIMARY KEY,
-        dancer_id TEXT NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS dismissed_debate_vote_ids (
-        vote_id TEXT PRIMARY KEY,
-        insertion_order INTEGER NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS tie_resolutions (
-        id TEXT PRIMARY KEY,
-        round_id TEXT,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS processed_operations (
-        idempotency_key TEXT PRIMARY KEY,
-        operation_type TEXT NOT NULL,
-        user_id TEXT NOT NULL,
-        status_code INTEGER NOT NULL,
-        created_at TEXT NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE TABLE IF NOT EXISTS audit_log (
-        id TEXT PRIMARY KEY,
-        timestamp TEXT NOT NULL,
-        action TEXT NOT NULL,
-        user_id TEXT NOT NULL,
-        user_name TEXT,
-        user_role TEXT,
-        details TEXT NOT NULL,
-        participant_id TEXT,
-        round_id TEXT,
-        competition_id TEXT,
-        edition_id TEXT,
-        insertion_order INTEGER NOT NULL,
-        raw_json TEXT NOT NULL
-      );
-
-      CREATE INDEX IF NOT EXISTS idx_users_order ON users (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_categories_order ON categories (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_criteria_order ON criteria (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_dancers_order ON dancers (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_scores_order ON scores (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_scores_dancer ON scores (dancer_id);
-      CREATE INDEX IF NOT EXISTS idx_scores_judge ON scores (judge_id);
-      CREATE INDEX IF NOT EXISTS idx_podium_votes_order ON podium_votes (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_podium_votes_round ON podium_votes (round_key);
-      CREATE INDEX IF NOT EXISTS idx_debate_messages_order ON debate_messages (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_debate_messages_round ON debate_messages (round_key);
-      CREATE INDEX IF NOT EXISTS idx_dismissed_votes_order ON dismissed_debate_vote_ids (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_audit_log_order ON audit_log (insertion_order);
-      CREATE INDEX IF NOT EXISTS idx_audit_log_timestamp ON audit_log (timestamp);
-      CREATE INDEX IF NOT EXISTS idx_audit_log_action ON audit_log (action);
-      CREATE INDEX IF NOT EXISTS idx_audit_log_participant ON audit_log (participant_id);
-      CREATE INDEX IF NOT EXISTS idx_processed_ops_user ON processed_operations (user_id);
-    `);
-
-    // Inserción en transacción inmediata
     db.exec('BEGIN IMMEDIATE TRANSACTION;');
     inTransaction = true;
-
-    // Metadatos
-    const insertMeta = db.prepare('INSERT INTO _metadata (key, value) VALUES (?, ?)');
-    insertMeta.run('version', String(sourceState.version || 1));
-    insertMeta.run('migrated_at', new Date().toISOString());
-    insertMeta.run('source_hash', computeFileHash(jsonPath));
-    if (sourceState.competition !== undefined) {
-      insertMeta.run('competition', JSON.stringify(sourceState.competition));
-      insertMeta.run('has_competition', '1');
-    }
-    if (sourceState.processedOperations !== undefined) {
-      insertMeta.run('processed_operations', JSON.stringify(sourceState.processedOperations));
-      insertMeta.run('has_processed_operations', '1');
-    }
-    if (sourceState.judgeActiveDancers !== undefined) {
-      insertMeta.run('has_judge_active_dancers', '1');
-    }
-    if (sourceState.dismissedDebateVoteIds !== undefined) {
-      insertMeta.run('has_dismissed_debate_vote_ids', '1');
-    }
-    if (sourceState.tieResolutions !== undefined) {
-      insertMeta.run('has_tie_resolutions', '1');
-    }
-    if (sourceState.auditLog !== undefined) {
-      insertMeta.run('has_audit_log', '1');
-    }
-
-    // Usuarios
-    if (Array.isArray(sourceState.users)) {
-      const insertUser = db.prepare(
-        'INSERT INTO users (id, username, name, role, judge_index, password_hash, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.users.length; i++) {
-        const u = sourceState.users[i];
-        if (!u || typeof u !== 'object' || !u.id || typeof u.username !== 'string' || u.username.trim().length === 0) {
-          throw new Error(`Usuario inválido sin id o username: ${JSON.stringify(u)}`);
-        }
-        if (typeof u.name !== 'string' || typeof u.role !== 'string') {
-          throw new Error(`Usuario inválido: faltan campos requeridos (name, role) en ${JSON.stringify(u)}`);
-        }
-        const judgeIndex = u.judgeIndex !== undefined && Number.isFinite(u.judgeIndex) ? Number(u.judgeIndex) : null;
-        const passwordHash = u.passwordHash !== undefined ? String(u.passwordHash) : null;
-        insertUser.run(
-          u.id,
-          u.username,
-          u.name,
-          u.role,
-          judgeIndex,
-          passwordHash,
-          i,
-          JSON.stringify(u)
-        );
-      }
-    }
-
-    // Categorías
-    if (Array.isArray(sourceState.categories)) {
-      const insertCategory = db.prepare(
-        'INSERT INTO categories (id, name, category_order, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.categories.length; i++) {
-        const c = sourceState.categories[i];
-        if (!c || typeof c !== 'object' || !c.id || typeof c.name !== 'string' || c.name.trim().length === 0) {
-          throw new Error(`Categoría inválida: faltan campos requeridos en ${JSON.stringify(c)}`);
-        }
-        const categoryOrder = c.order !== undefined && Number.isFinite(c.order) ? Number(c.order) : null;
-        insertCategory.run(c.id, c.name, categoryOrder, i, JSON.stringify(c));
-      }
-    }
-
-    // Criterios
-    if (Array.isArray(sourceState.criteria)) {
-      const insertCriterion = db.prepare(
-        'INSERT INTO criteria (id, name, criterion_order, active, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.criteria.length; i++) {
-        const cr = sourceState.criteria[i];
-        if (!cr || typeof cr !== 'object' || !cr.id || typeof cr.name !== 'string' || cr.name.trim().length === 0) {
-          throw new Error(`Criterio inválido: faltan campos requeridos en ${JSON.stringify(cr)}`);
-        }
-        const orderVal = cr.order !== undefined && Number.isFinite(cr.order) ? Number(cr.order) : null;
-        const activeVal = typeof cr.active === 'boolean' ? (cr.active ? 1 : 0) : null;
-        insertCriterion.run(cr.id, cr.name, orderVal, activeVal, i, JSON.stringify(cr));
-      }
-    }
-
-    // Participantes
-    if (Array.isArray(sourceState.dancers)) {
-      const insertDancer = db.prepare(
-        'INSERT INTO dancers (id, name, bib_number, category_id, modality_id, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.dancers.length; i++) {
-        const d = sourceState.dancers[i];
-        if (!d || typeof d !== 'object' || !d.id || typeof d.name !== 'string' || d.name.trim().length === 0) {
-          throw new Error(`Participante inválido: faltan campos requeridos en ${JSON.stringify(d)}`);
-        }
-        const bibNumber = d.bibNumber !== undefined
-          ? String(d.bibNumber)
-          : (d.number !== undefined ? String(d.number) : null);
-        const categoryId = d.categoryId !== undefined ? String(d.categoryId) : null;
-        const modalityId = d.modalityId !== undefined ? String(d.modalityId) : null;
-        insertDancer.run(
-          d.id,
-          d.name,
-          bibNumber,
-          categoryId,
-          modalityId,
-          i,
-          JSON.stringify(d)
-        );
-      }
-    }
-
-    // Calificaciones
-    if (Array.isArray(sourceState.scores)) {
-      const insertScore = db.prepare(
-        'INSERT INTO scores (id, dancer_id, judge_id, total_criteria, penalty, final_score, revision, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.scores.length; i++) {
-        const s = sourceState.scores[i];
-
-        if (isHistoricalScoreRecord(s)) {
-          const historical = validateHistoricalScoreRecord(s);
-          insertScore.run(
-            historical.id,
-            historical.dancerId,
-            historical.judgeId,
-            null,
-            null,
-            historical.score,
-            null,
-            i,
-            JSON.stringify(s)
-          );
-        } else {
-          const valid = validateScoreSubmission(s);
-          insertScore.run(
-            valid.id,
-            valid.dancerId,
-            valid.judgeId,
-            valid.totalCriteria,
-            valid.penalty,
-            valid.finalScore,
-            valid.revision,
-            i,
-            JSON.stringify(s)
-          );
-        }
-      }
-    }
-
-    // Hook de prueba
+    writeRelationalProjection(db, sourceState, { migrated_at: new Date().toISOString() });
     if (options?._testSimulateFailureAtStep === 'during_insert') {
       throw new Error('Fallo simulado durante inserción en migración SQLite');
     }
-
-    // Votos de podio
-    if (Array.isArray(sourceState.podiumVotes)) {
-      const insertVote = db.prepare(
-        'INSERT INTO podium_votes (id, round_key, judge_id, approved, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.podiumVotes.length; i++) {
-        const v = sourceState.podiumVotes[i];
-        if (!v || typeof v !== 'object' || !v.id || !v.judgeId) {
-          throw new Error(`Voto de podio inválido sin id o judgeId: ${JSON.stringify(v)}`);
-        }
-        const roundKey = v.roundKey || (v as any).round_key || (v as any).dancerId;
-        if (!roundKey || typeof roundKey !== 'string') {
-          throw new Error(`Voto de podio inválido sin roundKey: ${JSON.stringify(v)}`);
-        }
-        if (typeof v.approved !== 'boolean') {
-          throw new Error(`Voto de podio inválido sin booleano approved: ${JSON.stringify(v)}`);
-        }
-        insertVote.run(v.id, roundKey, v.judgeId, v.approved ? 1 : 0, i, JSON.stringify(v));
-      }
-    }
-
-    // Mensajes de debate
-    if (Array.isArray(sourceState.debateMessages)) {
-      const insertMsg = db.prepare(
-        'INSERT INTO debate_messages (id, round_key, user_id, user_role, message, created_at, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.debateMessages.length; i++) {
-        const m = sourceState.debateMessages[i];
-        if (!m || typeof m !== 'object' || !m.id || typeof m.message !== 'string') {
-          throw new Error(`Mensaje de debate inválido sin id o message: ${JSON.stringify(m)}`);
-        }
-        const userId = m.userId || (m as any).senderId;
-        if (!userId || typeof userId !== 'string') {
-          throw new Error(`Mensaje de debate inválido sin userId: ${JSON.stringify(m)}`);
-        }
-        const createdAt = m.timestamp || (m as any).createdAt;
-        if (!createdAt || typeof createdAt !== 'string') {
-          throw new Error(`Mensaje de debate inválido sin timestamp/createdAt: ${JSON.stringify(m)}`);
-        }
-        const roundKey = m.roundKey !== undefined ? String(m.roundKey) : null;
-        const userRole = m.userRole !== undefined ? String(m.userRole) : null;
-        insertMsg.run(
-          m.id,
-          roundKey,
-          userId,
-          userRole,
-          m.message,
-          createdAt,
-          i,
-          JSON.stringify(m)
-        );
-      }
-    }
-
-    // Presencia activa de jurados
-    if (sourceState.judgeActiveDancers && typeof sourceState.judgeActiveDancers === 'object') {
-      const insertJudgeDancer = db.prepare(
-        'INSERT INTO judge_active_dancers (judge_id, dancer_id, raw_json) VALUES (?, ?, ?)'
-      );
-      for (const [judgeId, presence] of Object.entries(sourceState.judgeActiveDancers)) {
-        if (!presence || typeof presence !== 'object') {
-          throw new Error(`Presencia de juez inválida para juez ${judgeId}`);
-        }
-        const dancerId = (presence as any).dancerId;
-        if (!dancerId) {
-          throw new Error(`Presencia de juez inválida sin dancerId para juez ${judgeId}`);
-        }
-        insertJudgeDancer.run(judgeId, String(dancerId), JSON.stringify(presence));
-      }
-    }
-
-    // Alertas de debate descartadas
-    if (Array.isArray(sourceState.dismissedDebateVoteIds)) {
-      const insertDismissed = db.prepare(
-        'INSERT INTO dismissed_debate_vote_ids (vote_id, insertion_order) VALUES (?, ?)'
-      );
-      for (let i = 0; i < sourceState.dismissedDebateVoteIds.length; i++) {
-        const id = sourceState.dismissedDebateVoteIds[i];
-        if (typeof id !== 'string' || id.trim().length === 0) {
-          throw new Error(`ID de alerta descartada inválido: ${JSON.stringify(id)}`);
-        }
-        insertDismissed.run(id, i);
-      }
-    }
-
-    // Resoluciones de empate
-    if (sourceState.tieResolutions && typeof sourceState.tieResolutions === 'object') {
-      const insertTie = db.prepare(
-        'INSERT INTO tie_resolutions (id, round_id, raw_json) VALUES (?, ?, ?)'
-      );
-      for (const [id, resObj] of Object.entries(sourceState.tieResolutions)) {
-        if (!resObj || typeof resObj !== 'object') {
-          throw new Error(`Resolución de empate inválida para clave ${id}`);
-        }
-        const roundId = (resObj as any)?.roundId || null;
-        insertTie.run(id, roundId, JSON.stringify(resObj));
-      }
-    }
-
-    // processedOperations (idempotencia)
-    if (sourceState.processedOperations && typeof sourceState.processedOperations === 'object') {
-      const insertProcessedOp = db.prepare(
-        'INSERT INTO processed_operations (idempotency_key, operation_type, user_id, status_code, created_at, raw_json) VALUES (?, ?, ?, ?, ?, ?)'
-      );
-      for (const [key, op] of Object.entries(sourceState.processedOperations)) {
-        if (!op || typeof op !== 'object') {
-          throw new Error(`Operación procesada inválida para clave ${key}`);
-        }
-        const opRecord = op as any;
-        if (!opRecord.operationType || !opRecord.userId || opRecord.statusCode === undefined || !opRecord.createdAt) {
-          throw new Error(`Operación procesada inválida: campos requeridos faltantes en ${JSON.stringify(op)}`);
-        }
-        insertProcessedOp.run(
-          key,
-          String(opRecord.operationType),
-          String(opRecord.userId),
-          Number(opRecord.statusCode),
-          String(opRecord.createdAt),
-          JSON.stringify(op)
-        );
-      }
-    }
-
-    // auditLog (trazabilidad oficial append-only)
-    if (Array.isArray(sourceState.auditLog)) {
-      const insertAudit = db.prepare(
-        'INSERT INTO audit_log (id, timestamp, action, user_id, user_name, user_role, details, participant_id, round_id, competition_id, edition_id, insertion_order, raw_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
-      );
-      for (let i = 0; i < sourceState.auditLog.length; i++) {
-        const entry = sourceState.auditLog[i];
-        if (
-          !entry ||
-          typeof entry !== 'object' ||
-          !entry.id ||
-          !entry.timestamp ||
-          !entry.action ||
-          !entry.userId ||
-          typeof entry.details !== 'string'
-        ) {
-          throw new Error(`Entrada de auditoría inválida: campos requeridos faltantes en ${JSON.stringify(entry)}`);
-        }
-        const participantId = entry.participantId !== undefined ? String(entry.participantId) : null;
-        const roundId = entry.roundId !== undefined ? String(entry.roundId) : null;
-        const competitionId = entry.competitionId !== undefined ? String(entry.competitionId) : null;
-        const editionId = entry.editionId !== undefined ? String(entry.editionId) : null;
-        const userName = entry.userName !== undefined ? String(entry.userName) : null;
-        const userRole = entry.userRole !== undefined ? String(entry.userRole) : null;
-
-        insertAudit.run(
-          entry.id,
-          String(entry.timestamp),
-          String(entry.action),
-          String(entry.userId),
-          userName,
-          userRole,
-          entry.details,
-          participantId,
-          roundId,
-          competitionId,
-          editionId,
-          i,
-          JSON.stringify(entry)
-        );
-      }
-    }
-
     if (options?._testSimulateFailureAtStep === 'before_commit') {
       throw new Error('Fallo simulado antes de COMMIT en migración SQLite');
     }
-
     db.exec('COMMIT;');
     inTransaction = false;
 
-    // 3. Verificar integridad
+    // 5. Integridad + verificación de fidelidad por la vía RELACIONAL (sin blob todavía).
     const integrityRows = db.prepare('PRAGMA integrity_check;').all() as any[];
     const integrityCheck = integrityRows[0]?.integrity_check;
     if (integrityCheck !== 'ok') {
       throw new Error(`Fallo de integridad en SQLite migrado: ${integrityCheck}`);
     }
 
-    // Conteo de filas
+    const relationalExport = readRelationalProjection(db);
+    assertDeepStateEquality(sourceState, relationalExport, 'migración JSON→SQLite');
+
+    // 6. Blob canónico para que la base sea abrible en runtime (V-08).
+    const serializedState = JSON.stringify(sourceState);
+    db.exec('BEGIN IMMEDIATE TRANSACTION;');
+    inTransaction = true;
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS state_snapshot (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        schema_version INTEGER NOT NULL,
+        state_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+    `);
+    db.prepare(
+      `INSERT INTO state_snapshot (id, schema_version, state_json, updated_at)
+       VALUES (1, 1, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET schema_version = excluded.schema_version,
+         state_json = excluded.state_json, updated_at = excluded.updated_at`
+    ).run(serializedState, new Date().toISOString());
+
+    const setMeta = db.prepare(
+      'INSERT INTO _metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    );
+    setMeta.run('source_hash', sourceHash);
+    setMeta.run('snapshot_format_version', '1');
+    setMeta.run('migrated_at', new Date().toISOString());
+    db.exec('COMMIT;');
+    inTransaction = false;
+
+    // 7. Diagnóstico por tabla (nunca prueba de fidelidad).
     const tableCounts: Record<string, number> = {};
-    const tables = [
-      'users',
-      'categories',
-      'criteria',
-      'dancers',
-      'scores',
-      'podium_votes',
-      'debate_messages',
-      'judge_active_dancers',
-      'dismissed_debate_vote_ids',
-      'tie_resolutions',
-      'processed_operations',
-      'audit_log',
-    ];
-    for (const tbl of tables) {
+    for (const tbl of projectionTableNames()) {
       const countRow = db.prepare(`SELECT COUNT(*) as count FROM ${tbl}`).get() as any;
       tableCounts[tbl] = Number(countRow?.count ?? 0);
-    }
-
-    const expectedCounts: Record<string, number> = {
-      users: Array.isArray(sourceState.users) ? sourceState.users.length : 0,
-      categories: Array.isArray(sourceState.categories) ? sourceState.categories.length : 0,
-      criteria: Array.isArray(sourceState.criteria) ? sourceState.criteria.length : 0,
-      dancers: Array.isArray(sourceState.dancers) ? sourceState.dancers.length : 0,
-      scores: Array.isArray(sourceState.scores) ? sourceState.scores.length : 0,
-      podium_votes: Array.isArray(sourceState.podiumVotes) ? sourceState.podiumVotes.length : 0,
-      debate_messages: Array.isArray(sourceState.debateMessages) ? sourceState.debateMessages.length : 0,
-      judge_active_dancers: sourceState.judgeActiveDancers && typeof sourceState.judgeActiveDancers === 'object'
-        ? Object.keys(sourceState.judgeActiveDancers).length
-        : 0,
-      dismissed_debate_vote_ids: Array.isArray(sourceState.dismissedDebateVoteIds)
-        ? sourceState.dismissedDebateVoteIds.length
-        : 0,
-      tie_resolutions: sourceState.tieResolutions && typeof sourceState.tieResolutions === 'object'
-        ? Object.keys(sourceState.tieResolutions).length
-        : 0,
-      processed_operations: sourceState.processedOperations && typeof sourceState.processedOperations === 'object'
-        ? Object.keys(sourceState.processedOperations).length
-        : 0,
-      audit_log: Array.isArray(sourceState.auditLog) ? sourceState.auditLog.length : 0,
-    };
-
-    for (const [tbl, expected] of Object.entries(expectedCounts)) {
-      if (tableCounts[tbl] !== expected) {
-        throw new Error(
-          `Discrepancia en migración de tabla "${tbl}": esperado ${expected} filas vs ${tableCounts[tbl]} insertadas`
-        );
-      }
     }
 
     db.exec('PRAGMA wal_checkpoint(TRUNCATE);');
@@ -789,7 +279,13 @@ export function migrateJsonToSqlite(
 
     fs.renameSync(tempSqlitePath, sqlitePath);
 
-    return { backupPath, sqlitePath, tableCounts };
+    return {
+      backupPath,
+      sqlitePath,
+      tableCounts,
+      sourceHash,
+      stateKeys: stateLayout.map((entry) => entry.key),
+    };
   } catch (err) {
     if (db) {
       if (inTransaction) {
@@ -802,21 +298,29 @@ export function migrateJsonToSqlite(
       } catch {}
       db = null;
     }
-    for (const p of [tempSqlitePath, `${tempSqlitePath}-wal`, `${tempSqlitePath}-shm`]) {
-      if (fs.existsSync(p)) {
-        try {
-          fs.unlinkSync(p);
-        } catch {}
-      }
-    }
+    removeTempArtifacts(tempSqlitePath);
     throw err;
   }
 }
 
+export interface VerifySqliteDatabaseResult {
+  ok: boolean;
+  integrityCheck: string;
+  tableCounts: Record<string, number>;
+  schemaVersion: number | null;
+  hasSnapshot: boolean;
+  stateKeyCount: number;
+  /** Diagnóstico de la proyección; `ok` NUNCA depende de esto (V-10). */
+  projectionFidelity: 'ok' | 'diverged' | 'unavailable';
+  divergentPaths?: string[];
+}
+
 /**
- * Valida la integridad y las tablas de una base de datos SQLite existente.
+ * Valida integridad y reporta diagnóstico de la base. `ok` deriva solo de
+ * `PRAGMA integrity_check`; la fidelidad se informa aparte y nunca sustituye a la
+ * igualdad profunda de la migración.
  */
-export function verifySqliteDatabase(sqlitePath: string): { ok: boolean; integrityCheck: string; tableCounts: Record<string, number> } {
+export function verifySqliteDatabase(sqlitePath: string): VerifySqliteDatabaseResult {
   if (!fs.existsSync(sqlitePath)) {
     throw new Error(`El archivo SQLite no existe: ${sqlitePath}`);
   }
@@ -826,21 +330,7 @@ export function verifySqliteDatabase(sqlitePath: string): { ok: boolean; integri
     const integrityRows = db.prepare('PRAGMA integrity_check;').all() as any[];
     const integrityCheck = String(integrityRows[0]?.integrity_check || 'unknown');
     const tableCounts: Record<string, number> = {};
-    const tables = [
-      'users',
-      'categories',
-      'criteria',
-      'dancers',
-      'scores',
-      'podium_votes',
-      'debate_messages',
-      'judge_active_dancers',
-      'dismissed_debate_vote_ids',
-      'tie_resolutions',
-      'processed_operations',
-      'audit_log',
-    ];
-    for (const tbl of tables) {
+    for (const tbl of projectionTableNames()) {
       try {
         const row = db.prepare(`SELECT COUNT(*) as count FROM ${tbl}`).get() as any;
         tableCounts[tbl] = Number(row?.count ?? 0);
@@ -848,10 +338,60 @@ export function verifySqliteDatabase(sqlitePath: string): { ok: boolean; integri
         tableCounts[tbl] = -1;
       }
     }
+
+    const userVersion = Number((db.prepare('PRAGMA user_version;').get() as any)?.user_version ?? 0);
+
+    const snapshotTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'state_snapshot'")
+      .get();
+    const snapshotRow = snapshotTable
+      ? (db.prepare('SELECT state_json FROM state_snapshot WHERE id = 1').get() as any)
+      : undefined;
+
+    let stateKeyCount = 0;
+    let projectionFidelity: 'ok' | 'diverged' | 'unavailable' = 'unavailable';
+    let divergentPaths: string[] | undefined;
+
+    const metaTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_metadata'")
+      .get();
+    if (metaTable && snapshotRow?.state_json) {
+      try {
+        const layoutRow = db
+          .prepare("SELECT value FROM _metadata WHERE key = 'state_layout'")
+          .get() as any;
+        if (layoutRow?.value) {
+          stateKeyCount = Array.isArray(JSON.parse(layoutRow.value))
+            ? JSON.parse(layoutRow.value).length
+            : 0;
+          const relational = readRelationalProjection(db);
+          const blob = JSON.parse(snapshotRow.state_json);
+          const diffs = diffStates(
+            normalizeStateForComparison(blob),
+            normalizeStateForComparison(relational)
+          );
+          if (diffs.length === 0) {
+            projectionFidelity = 'ok';
+          } else {
+            projectionFidelity = 'diverged';
+            divergentPaths = diffs.slice(0, 25);
+          }
+        }
+      } catch (err: any) {
+        projectionFidelity = 'diverged';
+        divergentPaths = [err?.message || String(err)];
+      }
+    }
+
     return {
       ok: integrityCheck === 'ok',
       integrityCheck,
       tableCounts,
+      schemaVersion: userVersion || null,
+      hasSnapshot: Boolean(snapshotRow),
+      stateKeyCount,
+      projectionFidelity,
+      divergentPaths,
     };
   } finally {
     db.close();
@@ -859,229 +399,259 @@ export function verifySqliteDatabase(sqlitePath: string): { ok: boolean; integri
 }
 
 /**
- * Exporta una base de datos SQLite de vuelta a un objeto ServerDatabaseState.
- * Preserva el orden ordinal exacto de los arreglos mediante insertion_order.
+ * Reconstrucción de una base PRE-3G (sin `state_layout`): replica el lector legado
+ * con parseo estricto. Estas bases nunca contuvieron colecciones modernas, así que
+ * no puede perderse estado moderno por esta vía; aun así, una fila corrupta aborta
+ * la exportación con la clave y el id.
  */
-export function exportSqliteToJson(sqlitePath: string, targetJsonPath?: string): ServerDatabaseState {
+function exportLegacyRelationalState(db: any): ServerDatabaseState {
+  const metaRows = db.prepare('SELECT key, value FROM _metadata').all() as any[];
+  const meta: Record<string, string> = {};
+  for (const row of metaRows) meta[row.key] = row.value;
+
+  const parse = (stateKey: string, id: string, rawValue: unknown) => {
+    if (typeof rawValue !== 'string') {
+      throw new SqliteProjectionError(
+        `La fila "${id}" de "${stateKey}" no tiene raw_json legible.`,
+        stateKey,
+        id
+      );
+    }
+    try {
+      return JSON.parse(rawValue);
+    } catch (err: any) {
+      throw new SqliteProjectionError(
+        `La fila "${id}" de "${stateKey}" contiene JSON corrupto: ${err?.message || err}.`,
+        stateKey,
+        id
+      );
+    }
+  };
+
+  const readArray = (table: string, stateKey: string, orderColumn = 'insertion_order') => {
+    let rows: any[];
+    try {
+      rows = db.prepare(`SELECT * FROM ${table} ORDER BY ${orderColumn} ASC`).all() as any[];
+    } catch {
+      try {
+        rows = db.prepare(`SELECT * FROM ${table}`).all() as any[];
+      } catch {
+        return undefined;
+      }
+    }
+    return rows.map((r: any) => {
+      if (r.raw_json) return parse(stateKey, String(r.id ?? r.judge_id ?? r.vote_id ?? ''), r.raw_json);
+      // Filas sin raw_json (esquemas antiguos muy reducidos): reconstrucción mínima.
+      return r;
+    });
+  };
+
+  const state: any = { version: meta.version ? parseInt(meta.version, 10) : 1 };
+  if (meta.competition !== undefined) state.competition = parse('competition', 'competition', meta.competition);
+
+  for (const [table, key] of [
+    ['users', 'users'],
+    ['categories', 'categories'],
+    ['criteria', 'criteria'],
+    ['dancers', 'dancers'],
+    ['scores', 'scores'],
+    ['podium_votes', 'podiumVotes'],
+    ['debate_messages', 'debateMessages'],
+    ['audit_log', 'auditLog'],
+  ] as const) {
+    const value = readArray(table, key);
+    if (value !== undefined) state[key] = value;
+  }
+
+  const jadRows = db.prepare('SELECT judge_id, raw_json FROM judge_active_dancers').all() as any[];
+  if (jadRows.length > 0) {
+    state.judgeActiveDancers = {};
+    for (const r of jadRows) {
+      state.judgeActiveDancers[String(r.judge_id)] = parse('judgeActiveDancers', String(r.judge_id), r.raw_json);
+    }
+  }
+
+  const dismissedRows = db
+    .prepare('SELECT vote_id FROM dismissed_debate_vote_ids ORDER BY insertion_order ASC')
+    .all() as any[];
+  if (dismissedRows.length > 0) {
+    state.dismissedDebateVoteIds = dismissedRows.map((r) => String(r.vote_id));
+  }
+
+  const tieRows = db.prepare('SELECT id, raw_json FROM tie_resolutions').all() as any[];
+  if (tieRows.length > 0) {
+    state.tieResolutions = {};
+    for (const r of tieRows) state.tieResolutions[String(r.id)] = parse('tieResolutions', String(r.id), r.raw_json);
+  }
+
+  const opRows = db.prepare('SELECT idempotency_key, raw_json FROM processed_operations').all() as any[];
+  if (opRows.length > 0) {
+    state.processedOperations = {};
+    for (const r of opRows) {
+      state.processedOperations[String(r.idempotency_key)] = parse(
+        'processedOperations',
+        String(r.idempotency_key),
+        r.raw_json
+      );
+    }
+  }
+
+  return state as ServerDatabaseState;
+}
+
+function readSourceHashFromMetadata(db: any): string | undefined {
+  try {
+    const row = db.prepare("SELECT value FROM _metadata WHERE key = 'source_hash'").get() as any;
+    return typeof row?.value === 'string' && row.value.trim().length > 0 ? row.value.trim().toLowerCase() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function hasStateLayout(db: any): boolean {
+  try {
+    const row = db.prepare("SELECT value FROM _metadata WHERE key = 'state_layout'").get() as any;
+    return typeof row?.value === 'string' && row.value.trim().length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Exporta una base SQLite al estado canónico (ADR-3G-006).
+ *
+ * Autoridad: `state_snapshot` si existe (salvo `ignoreSnapshot`, usado para verificar
+ * la vía relacional). Antes de escribir el destino se comprueba que la proyección no
+ * divergió del blob y se aplica el VETO sobre la fuente de verdad:
+ * - destino inexistente → permitido;
+ * - destino existente sin hash de origen verificable → veto por defecto;
+ * - destino existente cuyo hash coincide con el origen registrado → veto salvo
+ *   `allowOverwriteSourceOfTruth`, y en ese caso exige respaldo verificado previo.
+ */
+export function exportSqliteToJson(
+  sqlitePath: string,
+  targetJsonPath?: string,
+  options: ExportSqliteOptions = {}
+): ServerDatabaseState {
   if (!fs.existsSync(sqlitePath)) {
     throw new Error(`El archivo SQLite no existe: ${sqlitePath}`);
   }
   const DatabaseSync = getDatabaseSync();
   const db = new DatabaseSync(sqlitePath);
   try {
-    // Runtime SqliteStateStore databases keep the exact authoritative server
-    // snapshot in a versioned row. Prefer it over any relational migration
-    // tables that may coexist as legacy import data.
+    const metaTable = db
+      .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = '_metadata'")
+      .get();
     const snapshotTable = db
       .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'state_snapshot'")
       .get();
-    if (snapshotTable) {
-      const snapshot = db
-        .prepare('SELECT schema_version, state_json FROM state_snapshot WHERE id = 1')
-        .get() as { schema_version: number; state_json: string } | undefined;
-      if (snapshot) {
-        if (snapshot.schema_version !== 1) {
-          throw new Error(`Versión de snapshot SQLite no compatible: ${snapshot.schema_version}.`);
-        }
-        const state = JSON.parse(snapshot.state_json);
-        if (!state || typeof state !== 'object' || Array.isArray(state)) {
-          throw new Error('El snapshot SQLite no contiene un estado de servidor válido.');
-        }
-        if (targetJsonPath) {
-          atomicWriteFileSync(targetJsonPath, JSON.stringify(state, null, 2));
-        }
-        return state as ServerDatabaseState;
+    const snapshotRow = snapshotTable
+      ? (db.prepare('SELECT schema_version, state_json FROM state_snapshot WHERE id = 1').get() as any)
+      : undefined;
+
+    let state: ServerDatabaseState;
+
+    if (snapshotRow && !options.ignoreSnapshot) {
+      if (snapshotRow.schema_version !== 1) {
+        throw new Error(`Versión de snapshot SQLite no compatible: ${snapshotRow.schema_version}.`);
       }
-    }
-
-    const metaRows = db.prepare('SELECT key, value FROM _metadata').all() as any[];
-    const meta: Record<string, string> = {};
-    for (const row of metaRows) {
-      meta[row.key] = row.value;
-    }
-
-    const competition = meta.competition ? JSON.parse(meta.competition) : undefined;
-    const version = meta.version ? parseInt(meta.version, 10) : 1;
-
-    let userRows: any[] = [];
-    try {
-      userRows = db.prepare('SELECT raw_json FROM users ORDER BY insertion_order ASC').all() as any[];
-    } catch {
+      let parsed: any;
       try {
-        userRows = db.prepare('SELECT id, username, name, role, judge_index, password_hash, raw_json FROM users').all() as any[];
-      } catch {
-        userRows = db.prepare('SELECT id, username, name, role, judge_index, password_hash FROM users').all() as any[];
+        parsed = JSON.parse(snapshotRow.state_json);
+      } catch (err: any) {
+        throw new SqliteProjectionError(
+          `El snapshot SQLite no contiene JSON válido: ${err?.message || err}`,
+          'state_snapshot'
+        );
       }
-    }
-    const users = userRows.map((u) => {
-      if (u.raw_json) {
-        return JSON.parse(u.raw_json);
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw new SqliteProjectionError('El snapshot SQLite no contiene un estado de servidor válido.', 'state_snapshot');
       }
-      return {
-        id: u.id,
-        username: u.username,
-        name: u.name,
-        role: u.role,
-        judgeIndex: u.judge_index ?? undefined,
-        passwordHash: u.password_hash ?? undefined,
-      };
-    });
 
-    let categoryRows: any[] = [];
-    try {
-      categoryRows = db.prepare('SELECT raw_json FROM categories ORDER BY insertion_order ASC').all() as any[];
-    } catch {
-      try {
-        categoryRows = db.prepare('SELECT raw_json FROM categories ORDER BY category_order ASC').all() as any[];
-      } catch {
-        categoryRows = db.prepare('SELECT raw_json FROM categories').all() as any[];
-      }
-    }
-    const categories = categoryRows.map((r) => JSON.parse(r.raw_json));
-
-    let criteriaRows: any[] = [];
-    try {
-      criteriaRows = db.prepare('SELECT raw_json FROM criteria ORDER BY insertion_order ASC').all() as any[];
-    } catch {
-      criteriaRows = db.prepare('SELECT raw_json FROM criteria').all() as any[];
-    }
-    const criteria = criteriaRows.map((r) => JSON.parse(r.raw_json));
-
-    let dancerRows: any[] = [];
-    try {
-      dancerRows = db.prepare('SELECT raw_json FROM dancers ORDER BY insertion_order ASC').all() as any[];
-    } catch {
-      dancerRows = db.prepare('SELECT raw_json FROM dancers').all() as any[];
-    }
-    const dancers = dancerRows.map((r) => JSON.parse(r.raw_json));
-
-    let scoreRows: any[] = [];
-    try {
-      scoreRows = db.prepare('SELECT raw_json FROM scores ORDER BY insertion_order ASC').all() as any[];
-    } catch {
-      scoreRows = db.prepare('SELECT raw_json FROM scores').all() as any[];
-    }
-    const scores = scoreRows.map((r) => JSON.parse(r.raw_json));
-
-    let voteRows: any[] = [];
-    try {
-      voteRows = db.prepare('SELECT raw_json FROM podium_votes ORDER BY insertion_order ASC').all() as any[];
-    } catch {
-      voteRows = db.prepare('SELECT raw_json FROM podium_votes').all() as any[];
-    }
-    const podiumVotes = voteRows.map((r) => JSON.parse(r.raw_json));
-
-    let msgRows: any[] = [];
-    try {
-      msgRows = db.prepare('SELECT raw_json FROM debate_messages ORDER BY insertion_order ASC').all() as any[];
-    } catch {
-      msgRows = db.prepare('SELECT raw_json FROM debate_messages').all() as any[];
-    }
-    const debateMessages = msgRows.map((r) => JSON.parse(r.raw_json));
-
-    let judgeActiveDancers: Record<string, any> | undefined = undefined;
-    if (meta.has_judge_active_dancers === '1') {
-      judgeActiveDancers = {};
-    }
-    try {
-      const jadRows = db.prepare('SELECT judge_id, raw_json FROM judge_active_dancers').all() as any[];
-      if (jadRows.length > 0 || meta.has_judge_active_dancers === '1') {
-        judgeActiveDancers = {};
-        for (const r of jadRows) {
-          judgeActiveDancers[r.judge_id] = JSON.parse(r.raw_json);
+      /*
+       * Verificación de espejo: si la base declara la proyección, debe coincidir con
+       * el blob. Una proyección divergente indica una escritura incompleta; exportar
+       * sería canonizar una inconsistencia.
+       */
+      if (hasStateLayout(db)) {
+        const relational = readRelationalProjection(db);
+        const diffs = diffStates(
+          normalizeStateForComparison(parsed),
+          normalizeStateForComparison(relational)
+        );
+        if (diffs.length > 0) {
+          throw new SqliteFidelityError(
+            'La proyección relacional divergió del blob canónico; la exportación se cancela. ' +
+              `Primeras rutas: ${diffs.slice(0, 25).join(', ')}`,
+            diffs
+          );
         }
       }
-    } catch {}
-
-    let dismissedDebateVoteIds: string[] | undefined = undefined;
-    if (meta.has_dismissed_debate_vote_ids === '1') {
-      dismissedDebateVoteIds = [];
+      state = parsed as ServerDatabaseState;
+    } else if (metaTable && hasStateLayout(db)) {
+      state = readRelationalProjection(db) as ServerDatabaseState;
+    } else if (metaTable) {
+      state = exportLegacyRelationalState(db);
+    } else {
+      throw new SqliteProjectionError(
+        'La base no contiene ni snapshot canónico ni esquema de migración reconocido.',
+        '_metadata'
+      );
     }
-    try {
-      let dismissedRows: any[] = [];
-      try {
-        dismissedRows = db.prepare('SELECT vote_id FROM dismissed_debate_vote_ids ORDER BY insertion_order ASC').all() as any[];
-      } catch {
-        dismissedRows = db.prepare('SELECT vote_id FROM dismissed_debate_vote_ids').all() as any[];
-      }
-      if (dismissedRows.length > 0 || meta.has_dismissed_debate_vote_ids === '1') {
-        dismissedDebateVoteIds = dismissedRows.map((r) => r.vote_id);
-      }
-    } catch {}
-
-    let tieResolutions: Record<string, any> | undefined = undefined;
-    if (meta.has_tie_resolutions === '1') {
-      tieResolutions = {};
-    }
-    try {
-      const tieRows = db.prepare('SELECT id, raw_json FROM tie_resolutions').all() as any[];
-      if (tieRows.length > 0 || meta.has_tie_resolutions === '1') {
-        tieResolutions = {};
-        for (const r of tieRows) {
-          tieResolutions[r.id] = JSON.parse(r.raw_json);
-        }
-      }
-    } catch {}
-
-    let processedOperations: Record<string, any> | undefined = undefined;
-    if (meta.has_processed_operations === '1') {
-      processedOperations = {};
-    }
-    try {
-      const opRows = db.prepare('SELECT idempotency_key, raw_json FROM processed_operations').all() as any[];
-      if (opRows.length > 0 || meta.has_processed_operations === '1') {
-        processedOperations = {};
-        for (const r of opRows) {
-          processedOperations[r.idempotency_key] = JSON.parse(r.raw_json);
-        }
-      } else if (meta.processed_operations) {
-        processedOperations = JSON.parse(meta.processed_operations);
-      }
-    } catch {
-      if (meta.processed_operations) {
-        processedOperations = JSON.parse(meta.processed_operations);
-      }
-    }
-
-    let auditLog: any[] | undefined = undefined;
-    if (meta.has_audit_log === '1') {
-      auditLog = [];
-    }
-    try {
-      let auditRows: any[] = [];
-      try {
-        auditRows = db.prepare('SELECT raw_json FROM audit_log ORDER BY insertion_order ASC').all() as any[];
-      } catch {
-        auditRows = db.prepare('SELECT raw_json FROM audit_log ORDER BY timestamp ASC, id ASC').all() as any[];
-      }
-      if (auditRows.length > 0 || meta.has_audit_log === '1') {
-        auditLog = auditRows.map((r) => JSON.parse(r.raw_json));
-      }
-    } catch {
-      if (meta.has_audit_log === '1') {
-        auditLog = [];
-      }
-    }
-
-    const state: any = {
-      version,
-      users,
-      categories,
-      criteria,
-      dancers,
-      scores,
-      podiumVotes,
-      debateMessages,
-    };
-    if (competition !== undefined) state.competition = competition;
-    if (judgeActiveDancers !== undefined) state.judgeActiveDancers = judgeActiveDancers;
-    if (dismissedDebateVoteIds !== undefined) state.dismissedDebateVoteIds = dismissedDebateVoteIds;
-    if (tieResolutions !== undefined) state.tieResolutions = tieResolutions;
-    if (processedOperations !== undefined) state.processedOperations = processedOperations;
-    if (auditLog !== undefined) state.auditLog = auditLog;
 
     if (targetJsonPath) {
-      atomicWriteFileSync(targetJsonPath, JSON.stringify(state, null, 2));
+      const serialized = JSON.stringify(state, null, 2);
+
+      if (fs.existsSync(targetJsonPath)) {
+        const targetHash = sha256OfContent(fs.readFileSync(targetJsonPath));
+        // ADR-3G-006: el hash registrado y el esperado se evalúan por SEPARADO. Antes,
+        // `expectedSourceHash` sustituía al del `_metadata`, de modo que un hash obsoleto
+        // desactivaba el veto y permitía sobrescribir la fuente de verdad sin respaldo.
+        const metadataHash = (readSourceHashFromMetadata(db) || '').trim().toLowerCase();
+        const expectedHash = (options.expectedSourceHash || '').trim().toLowerCase();
+
+        if (metadataHash && expectedHash && metadataHash !== expectedHash) {
+          throw new SqliteExportVetoError(
+            `La exportación a "${targetJsonPath}" se cancela: el hash esperado no coincide con el ` +
+              'origen registrado en `_metadata.source_hash`. Procedencia no verificable.',
+            'export_veto_unverified_source'
+          );
+        }
+
+        const recordedSourceHash = metadataHash || expectedHash;
+        if (!recordedSourceHash) {
+          throw new SqliteExportVetoError(
+            `La exportación a "${targetJsonPath}" se cancela: no hay hash de origen verificable ` +
+              '(`_metadata.source_hash` ausente y `expectedSourceHash` no proporcionado). ' +
+              'Sobrescribir el destino sería una escritura a ciegas.',
+            'export_veto_unverified_source'
+          );
+        }
+
+        const isSourceOfTruth =
+          targetHash === metadataHash || (expectedHash !== '' && targetHash === expectedHash);
+
+        if (isSourceOfTruth && !options.allowOverwriteSourceOfTruth) {
+          throw new SqliteExportVetoError(
+            `La exportación a "${targetJsonPath}" se cancela: el destino ES la fuente de verdad ` +
+              'registrada para esta base. Se requiere `allowOverwriteSourceOfTruth: true` y un respaldo verificado.',
+            'export_veto_source_of_truth'
+          );
+        }
+
+        // ADR-3G-006 exige respaldo verificado antes de sobrescribir CUALQUIER destino
+        // existente, no solo la fuente de verdad.
+        const backup = createDatabaseBackup(targetJsonPath);
+        if (!backup || computeFileHash(backup) !== targetHash) {
+          throw new SqliteExportVetoError(
+            `La exportación a "${targetJsonPath}" se cancela: no se pudo crear o verificar el respaldo ` +
+              'previo obligatorio antes de sobrescribir el destino.',
+            'export_veto_backup_failed'
+          );
+        }
+      }
+
+      atomicWriteFileSync(targetJsonPath, serialized);
     }
 
     return state;
@@ -1089,3 +659,13 @@ export function exportSqliteToJson(sqlitePath: string, targetJsonPath?: string):
     db.close();
   }
 }
+
+export {
+  SUPPORTED_STATE_KEYS,
+  SqliteTargetNotMigratableError,
+  SqliteExportVetoError,
+  SqliteFidelityError,
+  isHistoricalScoreRecord,
+  validateHistoricalScoreRecord,
+  validateScoreSubmission,
+};

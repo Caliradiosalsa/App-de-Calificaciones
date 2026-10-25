@@ -186,6 +186,27 @@ export const PodiumView: React.FC<PodiumViewProps> = ({
       competition,
       judgePanel: assignedJudgeIds,
       round: selectedRound,
+      /*
+       * Step 3G, AC-3G-23/ADR-3G-016: el juez NO recibe `additionalMedalists`; recibe el
+       * techo premiado DERIVADO. Sin esto, un empate en el último puesto con medalla se
+       * clasificaría como "fuera de premios" y desaparecerían los botones de voto.
+       */
+      additionalMedalists: (() => {
+        /*
+         * P2-02: la mesa debe ver el valor CONGELADO (autoridad del resultado), no la
+         * configuración viva. El juez no recibe el snapshot completo, así que usa el
+         * derivado `medalScope`; ambos convergen al ámbito del snapshot.
+         */
+        const frozen = (selectedRound as any)?.snapshot?.additionalMedalists;
+        if (typeof frozen === 'number' && Number.isFinite(frozen)) return frozen;
+        const scope =
+          selectedRound?.medalScope ??
+          (currentModality as any)?.medalScope ??
+          (currentCategory as any)?.medalScope;
+        return typeof scope?.lastAwardedRank === 'number'
+          ? Math.max(0, scope.lastAwardedRank - 3)
+          : undefined;
+      })(),
       tieResolution: currentTieResolution,
       options: {
         applyTieResolution: true, // Aplica la resolución humana canónica si existe registrada

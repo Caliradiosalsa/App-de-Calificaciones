@@ -138,6 +138,21 @@ export default function App() {
             competition: dbState.competition,
             judgePanel: roundPanel,
             roundId: round?.id,
+            /*
+             * Step 3G, AC-3G-23: ámbito premiado derivado para el juez (no configuración).
+             */
+            additionalMedalists: (() => {
+              // P2-02: congelado primero (autoridad); derivado como fallback del juez.
+              const frozen = (round as any)?.snapshot?.additionalMedalists;
+              if (typeof frozen === 'number' && Number.isFinite(frozen)) return frozen;
+              const scope =
+                (round as any)?.medalScope ??
+                (mod as any)?.medalScope ??
+                (cat as any)?.medalScope;
+              return typeof scope?.lastAwardedRank === 'number'
+                ? Math.max(0, scope.lastAwardedRank - 3)
+                : undefined;
+            })(),
             roundType: round?.type ?? mod.roundType,
             options: {
               applyTieResolution: false,

@@ -110,6 +110,8 @@ export interface Criterion {
 }
 
 export interface Modality {
+  /** Step 3G, ADR-3G-016: ámbito premiado DERIVADO (solo perfil de juez). */
+  medalScope?: { lastAwardedRank: number };
   id: string;
   categoryId: string;
   name: string;
@@ -133,6 +135,8 @@ export interface Modality {
 export const MAX_SUPPORTED_SCORE = 100;
 
 export interface Category {
+  /** Step 3G, ADR-3G-016: ámbito premiado DERIVADO (solo perfil de juez). */
+  medalScope?: { lastAwardedRank: number };
   id: string;
   editionId?: string;
   name: string;
@@ -395,6 +399,11 @@ export interface AppDatabaseState {
  * Resuelve una clave de ronda que puede ser un id canónico de Round ("round-..."),
  * un legacyRoundKey ("${catId}_${modId}") o el id de una modalidad ("mod-...").
  * Garantiza total retrocompatibilidad con clientes y rutas legacy.
+ *
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. Sin llamadores en producción: las
+ * escrituras resuelven la ronda con `resolveScoringRound` (`src/services/roundScope.ts`).
+ * Esta función puede fabricar una ronda sintética con `status: 'open'`; no la uses para
+ * decisiones de autoridad.
  */
 export function resolveRoundKey(roundKeyOrId: string, state: AppDatabaseState): Round | undefined {
   if (!roundKeyOrId) return undefined;
@@ -644,13 +653,21 @@ export function createRoundSnapshot(
   const rulesetVersion = state.rulesetVersions?.find((rv) => rv.id === round.rulesetVersionId);
 
   let rubric: Rubric | undefined;
+  let rubricSource: 'ruleset' | 'synthetic' = 'ruleset';
   if (rulesetVersion?.rubricId && state.rubrics) {
     rubric = state.rubrics.find((r) => r.id === rulesetVersion.rubricId);
   }
   if (!rubric && state.rubrics && state.rubrics.length > 0) {
-    rubric = state.rubrics.find((r) => r.rulesetVersionId === round.rulesetVersionId) || state.rubrics[0];
+    /*
+     * Step 3G (WS-H, ADR-3G-011): la rúbrica SOLO puede venir del reglamento de
+     * la ronda. Antes, si nada resolvía, se adoptaba `state.rubrics[0]` —la
+     * rúbrica de otro reglamento— y el snapshot quedaba congelado con una
+     * configuración ajena e irreproducible. Ahora se sintetiza una declarada.
+     */
+    rubric = state.rubrics.find((r) => r.rulesetVersionId === round.rulesetVersionId);
   }
   if (!rubric) {
+    rubricSource = 'synthetic';
     const criteriaList = Array.isArray(state.criteria) ? state.criteria : [];
     rubric = {
       id: `rubric-snapshot-${round.id}`,
@@ -686,6 +703,12 @@ export function createRoundSnapshot(
     capturedAt: new Date().toISOString(),
     rulesetVersionId: round.rulesetVersionId || DEFAULT_LEGACY_RULESET_VERSION_ID,
     rulesetVersionName: rulesetVersion?.name,
+    /*
+     * Step 3G (WS-H): procedencia de la rúbrica congelada. `synthetic` significa
+     * que el reglamento no resolvía una rúbrica propia y se sintetizó una: nunca
+     * se adoptó la de otro reglamento.
+     */
+    rubricSource,
     scoringScale: JSON.parse(JSON.stringify(scoringScale)),
     penaltyDefinitions: JSON.parse(JSON.stringify(penaltyDefinitions)),
     rubric: JSON.parse(JSON.stringify(rubric)),

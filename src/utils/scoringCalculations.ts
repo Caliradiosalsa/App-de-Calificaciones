@@ -214,6 +214,10 @@ export function validatePenaltyAgainstScore(
  * @param method Método de agregación entre criterios ('sum' | 'weighted_average' | 'arithmetic_mean').
  * @param decimals Precisión decimal requerida (por defecto 2).
  * @returns Puntaje agregado del juez con hasta dos decimales.
+ *
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. La producción usa la media aritmética
+ * simple del servidor y de `calculateRoundResults`. Activar ponderación cambiaría
+ * resultados oficiales y requiere una decisión de negocio (D9 permanece diferido).
  */
 export function aggregateJudgeCriteria(
   criteriaScores: Record<string, number>,
@@ -308,6 +312,10 @@ export function aggregateJudgeCriteria(
  * @param method Método de agregación del panel ('arithmetic_mean' | 'trimmed_olympic_mean' | 'total_sum' | 'median').
  * @param decimals Precisión decimal requerida (por defecto 2).
  * @returns Nota final consolidada del panel con hasta dos decimales.
+ *
+ * @deprecated Step 3G (ADR-3G-012) — DORMIDO. La producción usa la media aritmética
+ * simple del servidor y de `calculateRoundResults`. Activar ponderación cambiaría
+ * resultados oficiales y requiere una decisión de negocio (D9 permanece diferido).
  */
 export function aggregateJudgePanelScores(
   judgeScores: number[],

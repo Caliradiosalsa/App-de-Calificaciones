@@ -1409,13 +1409,18 @@ export function resolveCompetitionConfiguration(
   }
 
   // 8. Rúbrica
+  /*
+   * Step 3G (WS-H, ADR-3G-011): la rúbrica debe pertenecer al reglamento
+   * resuelto. Antes, cuando no había versión de reglamento, se adoptaba
+   * `state.rubrics[0]` —una rúbrica arbitraria de otro reglamento—. Ahora, sin
+   * reglamento resuelto no se adopta ninguna: `rubric` queda `undefined` y el
+   * llamador decide (el snapshot sintetiza una y lo declara).
+   */
   let rubric: Rubric | undefined;
   if (rulesetVersion?.rubricId && state.rubrics) {
     rubric = state.rubrics.find((r) => r.id === rulesetVersion!.rubricId);
   } else if (rulesetVersion && state.rubrics) {
     rubric = state.rubrics.find((r) => r.rulesetVersionId === rulesetVersion!.id);
-  } else if (state.rubrics && state.rubrics.length > 0) {
-    rubric = state.rubrics[0];
   }
 
   // 9. Catálogo de faltas / penalizaciones

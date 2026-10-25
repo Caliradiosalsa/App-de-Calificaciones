@@ -150,6 +150,31 @@ export class RoundVersionConflictError extends Error {
   }
 }
 
+/**
+ * Conflicto de CONTENIDO de ronda (Step 3G, ADR-3G-007).
+ *
+ * Lo entrega el servidor con 409 `round_content_conflict` cuando la ronda aún
+ * tiene calificaciones que le pertenecen según `isScoreInRound`. El cliente NO
+ * debe ofrecer "borrar igual": sería separar notas de su contexto histórico.
+ */
+export interface RoundContentConflictPayload {
+  scope: 'round_content';
+  roundId: string;
+  blockingScoreCount: number;
+  blockingScoreIds: string[];
+  resolution: 'isScoreInRound';
+}
+
+export class RoundContentConflictError extends Error {
+  public readonly conflict: RoundContentConflictPayload;
+
+  constructor(message: string, conflict: RoundContentConflictPayload) {
+    super(message);
+    this.name = 'RoundContentConflictError';
+    this.conflict = conflict;
+  }
+}
+
 /** Cualificación derivada o congelada de una ronda (Step 3F, D2). */
 export interface RoundQualificationResponse {
   roundId: string;
@@ -172,6 +197,18 @@ export interface RoundQualificationResponse {
     }[];
   } | null;
   sourceSnapshotRef: string | null;
+  /**
+   * Señal de DERIVA (Step 3G, ADR-3G-008), solo para la mesa de control y solo
+   * lectura. Ausente para un juez. No contiene `assignments` ni `isQualified`.
+   */
+  drift?:
+    | {
+        present: boolean;
+        qualifiedCountLive: number;
+        qualifiedCountFrozen: number;
+        differsAt: string[];
+      }
+    | null;
 }
 
 interface SendQueueResult {
@@ -1801,6 +1838,12 @@ class ApiService {
         throw new RoundVersionConflictError(
           data.error || 'Conflicto de concurrencia: la ronda cambió.',
           data.conflict as RoundVersionConflictPayload
+        );
+      }
+      if (data?.code === 'round_content_conflict' && data?.conflict) {
+        throw new RoundContentConflictError(
+          data.error || 'La ronda tiene calificaciones que le pertenecen.',
+          data.conflict as RoundContentConflictPayload
         );
       }
       throw new Error(data?.error || `Error ${res.status}: no se pudo completar la operación`);

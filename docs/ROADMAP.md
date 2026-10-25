@@ -579,10 +579,14 @@ competencia.
 
 **Pendiente antes de usar esto en un torneo:**
 - Ejecutar la migración sobre una **copia** y verificar fila por fila.
-- Los 3 riesgos de `migrateJsonToSqlite` siguen sin resolver: `processedOperations` se
-  guarda como un único blob en `_metadata`; la verificación de conteo omite
-  `judge_active_dancers`, `dismissed_debate_vote_ids` y `tie_resolutions`; y
-  `exportSqliteToJson` reconstruye con `.map()` directos sin diagnóstico.
+- Los 3 riesgos históricos de `migrateJsonToSqlite` quedaron **cerrados en Step 3G**
+  (corrección documental AC-3G-15): (a) `processedOperations` ya no es el único camino —
+  se proyecta a la tabla `processed_operations` y se verifica por igualdad profunda;
+  (b) la verificación de conteo **incluye** `judge_active_dancers`,
+  `dismissed_debate_vote_ids` y `tie_resolutions`; (c) `exportSqliteToJson` reconstruye por
+  lectura relacional tipada con diagnóstico por clave, no con `.map()` directos.
+  Lo que **sigue pendiente** es la ejecución sobre datos reales y la verificación física en
+  Node 20 (no realizada).
 - Prueba de restauración real desde respaldo, no solo de escritura.
 
 ### Cierre formal de la etapa: Adaptador SQLite StateStore

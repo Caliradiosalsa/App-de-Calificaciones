@@ -87,6 +87,10 @@ function defaultStateMigrator(rawState: any): ServerDatabaseState {
   };
 }
 
+function cloneState(state: ServerDatabaseState): ServerDatabaseState {
+  return JSON.parse(JSON.stringify(state)) as ServerDatabaseState;
+}
+
 /**
  * Implementación de StateStore basada en archivo JSON atómico y seguro.
  * Preserva al 100% el comportamiento existente de carga, validación anticorrupción,
@@ -100,6 +104,12 @@ export class JsonStateStore implements StateStore {
   private migrator: (rawState: any, isProduction: boolean, skipDemoSeed: boolean) => ServerDatabaseState;
   private state: ServerDatabaseState;
   private hasCreatedInitialBackup: boolean = false;
+  /**
+   * Último estado COMMITEADO en disco (Step 3G, ADR-3G-014b). Si la escritura falla,
+   * la referencia mutable compartida con `server.ts` se restaura aquí: antes la
+   * mutación seguía en memoria y disco y memoria quedaban incoherentes.
+   */
+  private lastCommittedState!: ServerDatabaseState;
 
   constructor(options: JsonStateStoreOptions = {}) {
     this.inMemory = Boolean(options.inMemory);
@@ -126,6 +136,7 @@ export class JsonStateStore implements StateStore {
     // Asegurar estructura base requerida
     this.state.processedOperations = this.state.processedOperations || {};
     this.state.auditLog = this.state.auditLog || [];
+    this.lastCommittedState = cloneState(this.state);
   }
 
   getState(): ServerDatabaseState {
@@ -146,16 +157,30 @@ export class JsonStateStore implements StateStore {
       return { backupPath: null };
     }
 
-    const result = persistDatabaseStateSafely(this.filePath, this.state, {
-      isMigration: options?.isMigration,
-      hasCreatedInitialBackup: this.hasCreatedInitialBackup,
-    });
+    const rollbackState = cloneState(this.lastCommittedState);
+    try {
+      const result = persistDatabaseStateSafely(this.filePath, this.state, {
+        isMigration: options?.isMigration,
+        hasCreatedInitialBackup: this.hasCreatedInitialBackup,
+      });
 
-    if (result.backupPath) {
-      this.hasCreatedInitialBackup = true;
+      if (result.backupPath) {
+        this.hasCreatedInitialBackup = true;
+      }
+      this.lastCommittedState = cloneState(this.state);
+      return result;
+    } catch (error) {
+      /*
+       * La escritura falló: el archivo sigue siendo el último estado confirmado. La
+       * memoria debe volver a él para que la API no presente como durable algo que
+       * nunca llegó al disco.
+       */
+      for (const key of Object.keys(this.state as any)) {
+        delete (this.state as any)[key];
+      }
+      Object.assign(this.state as any, rollbackState);
+      throw error;
     }
-
-    return result;
   }
 
   createBackup(): string | null {
@@ -179,6 +204,7 @@ export class JsonStateStore implements StateStore {
       );
       this.state.processedOperations = this.state.processedOperations || {};
       this.state.auditLog = this.state.auditLog || [];
+      this.lastCommittedState = cloneState(this.state);
     }
     return restored;
   }

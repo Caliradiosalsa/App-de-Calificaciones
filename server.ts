@@ -938,7 +938,7 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
 }
 
   // Sanitized public state: only safe User fields, never password or passwordHash, and omit internal idempotency cache
-  function getPublicState(role?: string): AppDatabaseState {
+  function getPublicState(role?: string, userId?: string): AppDatabaseState {
     // Se retiran del estado compartido tanto la caché de idempotencia (interna) como
     // el registro de auditoría: este último solo se sirve por GET /api/audit, restringido
     // a mesa de control. Un juez no necesita el historial completo de correcciones
@@ -949,7 +949,7 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
       // GATE-A: la configuración de rondas se entrega completa a la mesa de control y
       // recortada a los jueces (cupos de clasificación, metadatos, quórum, versión).
       rounds: (appState.rounds || []).map((r) =>
-        sanitizeRoundForRole(r, role || 'judge', resolveRoundAdditionalMedalists(r, appState.categories))
+        sanitizeRoundForRole(r, role || 'judge', resolveRoundAdditionalMedalists(r, appState.categories, appState.roundSnapshots))
       ),
       /*
        * El mapa de snapshots ALSO se recorta: sin esto, el snapshot completo
@@ -970,6 +970,21 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         role === 'admin' || role === 'superadmin' ? appState.qualifications : undefined,
       qualificationHistory:
         role === 'admin' || role === 'superadmin' ? appState.qualificationHistory : undefined,
+      /*
+       * Step 3H / ADR-3H-001: el endpoint dedicado
+       * `GET /api/scores/review-requests` ya acota las solicitudes a las del juez
+       * autenticado, pero `/api/state` las volcaba TODAS a través de `...cleanState`,
+       * anulando ese recorte. Se aplica aquí la MISMA regla (ADR-3H-003: una sola
+       * semántica de visibilidad, defensa en profundidad):
+       *   juez → solo las suyas · admin/superadmin → todas.
+       * El estado persistido no cambia: es un recorte de proyección.
+       */
+      scoreReviewRequests:
+        role === 'admin' || role === 'superadmin'
+          ? appState.scoreReviewRequests || []
+          : (appState.scoreReviewRequests || []).filter(
+              (r) => Boolean(userId) && r.judgeId === userId
+            ),
       users: appState.users.map((u) => ({
         id: u.id,
         username: u.username,
@@ -1319,7 +1334,7 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
 
   // Read: get authoritative database state (requires authentication)
   app.get('/api/state', requireAuth as any, (req: AuthenticatedRequest, res: Response) => {
-    res.json(getPublicState(req.sessionUser!.role));
+    res.json(getPublicState(req.sessionUser!.role, req.sessionUser!.userId));
   });
 
   // Write: DISALLOW global state overwrite for security
@@ -3097,6 +3112,16 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         competition: appState.competition,
         judgePanel: effectivePanel,
         roundId: selectedRound?.id,
+        /*
+         * Step 3H / ADR-3H-005 (N-3): el ámbito de premios debe ser el CONGELADO de la
+         * ronda, no la configuración viva. Antes se omitía y el motor caía a
+         * `modality/category.additionalMedalists`; si la mesa editaba esa config tras
+         * OPEN, el endpoint podía no detectar un empate real dentro del ámbito
+         * congelado (divergencia de resultado oficial). Se usa la MISMA resolución
+         * server-side que el perfil de visibilidad (snapshot → modalidad → categoría),
+         * sin introducir ningún criterio de desempate nuevo.
+         */
+        additionalMedalists: resolveRoundAdditionalMedalists(selectedRound, appState.categories, appState.roundSnapshots),
         // Family B / Q4: en rondas modernas manda el tipo persistido de la ronda; en
         // rondas legacy migradas prevalece la configuración de la modalidad.
         roundType: resolveEffectiveRoundType(selectedRound, modality, appState.rounds),
@@ -6999,7 +7024,7 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
         const role = req.sessionUser!.role;
         res.json({
           rounds: rounds.map((r) =>
-            sanitizeRoundForRole(r, role, resolveRoundAdditionalMedalists(r, appState.categories))
+            sanitizeRoundForRole(r, role, resolveRoundAdditionalMedalists(r, appState.categories, appState.roundSnapshots))
           ),
           total: rounds.length,
         });
@@ -7045,7 +7070,7 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
           round: sanitizeRoundForRole(
             round,
             req.sessionUser!.role,
-            resolveRoundAdditionalMedalists(round, appState.categories)
+            resolveRoundAdditionalMedalists(round, appState.categories, appState.roundSnapshots)
           ),
         });
       } catch (err: any) {
@@ -7457,6 +7482,17 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
     delete sanitized.metadata;
     delete sanitized.version;
     delete sanitized.publicationHistory;
+    /*
+     * Step 3H / ADR-3H-002: metadatos de dispensa y publicación. `overrideReason` es
+     * la justificación libre de la mesa y `quorumOverridden` revela que la ronda se
+     * cerró sin quórum; los `*ByUserId` identifican a los operadores. Nada de esto es
+     * necesario para calificar, votar ni deliberar, y ninguna vista de juez los lee.
+     */
+    delete sanitized.quorumOverridden;
+    delete sanitized.overrideReason;
+    delete sanitized.overrideByUserId;
+    delete sanitized.closedByUserId;
+    delete sanitized.publishedByUserId;
     if (sanitized.judgePanel && typeof sanitized.judgePanel === 'object') {
       sanitized.judgePanel = { ...sanitized.judgePanel };
       delete sanitized.judgePanel.quorum;
@@ -7486,9 +7522,21 @@ function stripReservedScoreFields<T extends Record<string, any>>(payload: T): T 
    * usa `roundResults` (snapshot → modalidad → categoría → 0). Se calcula ANTES de
    * recortar el snapshot para poder derivar `medalScope` sin exponer la configuración.
    */
-  function resolveRoundAdditionalMedalists(round: any, categories: any[]): number | undefined {
+  function resolveRoundAdditionalMedalists(
+    round: any,
+    categories: any[],
+    roundSnapshots?: Record<string, any>
+  ): number | undefined {
     if (!round) return undefined;
-    const snapshotValue = round?.snapshot?.additionalMedalists;
+    /*
+     * Step 3H: el snapshot puede vivir embebido en la ronda O en el mapa
+     * `state.roundSnapshots`. El motor canónico los acepta ambos
+     * (`round.snapshot || state.roundSnapshots[round.id]`); leer solo el embebido
+     * provocaba que el desempate y el gate de cierre discreparan cuando el snapshot
+     * solo estaba en el mapa.
+     */
+    const snapshot = round?.snapshot || roundSnapshots?.[round.id];
+    const snapshotValue = snapshot?.additionalMedalists;
     if (typeof snapshotValue === 'number' && Number.isFinite(snapshotValue)) return snapshotValue;
     const cats = Array.isArray(categories) ? categories : [];
     const category =

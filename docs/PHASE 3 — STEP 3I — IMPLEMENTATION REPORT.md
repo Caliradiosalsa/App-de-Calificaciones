@@ -6,7 +6,7 @@
 |---|---|
 | Contrato | `docs/PHASE 3 — STEP 3I — ARCHITECTURE CONTRACT.md` |
 | Baseline | `6dbb0c877a459fdf87f13bf6d85f2a07225ac3f7` |
-| Estado | `IMPLEMENTED` · verificación PASS · **sin commit ni push** |
+| Estado | `IMPLEMENTED` · verificación PASS · **cerrado en Git** (`87692645e59fc7c137e13904f8e527dbd43d04db`, `HEAD == origin/main`) · véase §41 |
 | `server_db.json` | `7ea3a9cd4e475ad9a17a9b0c6e80c4f0` (antes y después: idéntico) |
 
 ---
@@ -21,6 +21,9 @@ staging           EMPTY
 server_db.json    7ea3a9cd4e475ad9a17a9b0c6e80c4f0
 ```
 
+> **Instantánea de apertura de 3I (histórico, no reescribir).** El estado vigente del repositorio
+> tras el cierre Git está en §41.
+
 ## 2. Autorización / human gates
 
 ```text
@@ -32,7 +35,16 @@ HG-3I-03  APPROVED  Identidad material = proyección cerrada (roundId, snapshotR
                     roundType, lastAwardedRank, awarded, debateTieGroups,
                     qualificationCut), calculada SIN aplicar la resolución.
 HG-3I-04  APPROVED  Implementación autorizada.
+HG-3I-05  APPROVED  Una ronda published es inmutable para resoluciones nuevas:
+                    POST /api/podium/tie-resolution → 409 round_not_mutable;
+                    re-oficializar exige reapertura formal (ADR-3I-005).
+HG-3I-06  APPROVED  La desviación no recursiva de §18.1 queda aceptada y documentada:
+                    el camino canónico puede consultar el evaluador de validez;
+                    la proyección material NO puede volver a consultarlo.
 ```
+
+HG-3I-05 y HG-3I-06 se ratificaron durante la ejecución del cierre Git de 3I (commit
+`87692645e59fc7c137e13904f8e527dbd43d04db`). Véase §41.
 
 ## 3. Subagentes
 
@@ -68,6 +80,12 @@ MODIFICADOS
   src/components/SuperAdminPanel.tsx      ámbito congelado + resolución autorizada + reset 409
   src/services/api.ts        resetDatabase propaga 409/affectedRounds
 ```
+
+> **Nota de alcance de §4.** La enumeración anterior cubre **15** de los **18** archivos del
+> commit `87692645e59fc7c137e13904f8e527dbd43d04db`. Los tres restantes son el propio
+> `docs/PHASE 3 — STEP 3I — ARCHITECTURE CONTRACT.md` (nuevo) y `docs/ROADMAP.md` y
+> `docs/PROJECT_CONTEXT.md` (modificados; su contenido se detalla en §19). Total del commit:
+> **6 nuevos + 12 modificados** (ver §41.2).
 
 ## 5. F-01 — integridad del resultado
 
@@ -290,22 +308,31 @@ Abierto  (P3) PUT /api/scores/:id sin guarda de estado publicado          → DE
    los puestos premiados, y ese corte cubre hasta `max(lastAwardedRank, slots)`, así que un
    cambio de puestos se reporta como `qualification_changed`. Se documenta; no altera la
    seguridad ni la decisión de invalidar.
-3. **Desviación documentada de §18.1**: `computeRoundCanonicalResults` consulta el evaluador
-   de validez. No hay recursión (el constructor de la proyección nunca vuelve a él) y es lo
-   que impide que un consumidor que no valide aplique rangos obsoletos. Se deja escrito para
-   que el operador pueda decidir si prefiere la forma estricta.
+3. **Desviación documentada de §18.1 — ratificada por HG-3I-06**: `computeRoundCanonicalResults`
+   consulta el evaluador de validez (`judgePanelEngine.ts:1657`). No hay recursión (el
+   constructor de la proyección `computeRoundMaterialProjection` nunca vuelve a él:
+   `judgePanelEngine.ts:1559-1612`, `applyTieResolution: false` en la línea 1582) y es lo
+   que impide que un consumidor que no valide aplique rangos obsoletos. HG-3I-06 acepta esta
+   forma y exige que siga documentada; la forma estricta con `opts.applyResolution` no se
+   implementó (ese parámetro no existe en el código publicado: `grep -rn "applyResolution" src/
+   server.ts test/` → 0) y no se exige. No se modifica Step 3I por este punto.
 4. **Ámbito premiado derivado por dos vías**: el helper compartido resuelve la categoría por
    `round.categoryId` y el motor por contención de modalidad; divergen sólo si una ronda
    apunta a una categoría que no posee su modalidad, combinación que `createRound` rechaza.
 5. **Coste de la proyección**: se calcula al validar y al servir el estado de rondas con
    resolución registrada; no se recalcula para rondas sin registro.
-6. **Ratificación requerida (cambios de superficie no previstos literalmente en el contrato):**
+6. **Ratificación de cambios de superficie no previstos literalmente en el contrato:**
    (a) `409 round_not_mutable` al registrar/reemplazar una resolución sobre una ronda
-   publicada — consecuencia directa de ADR-3I-005; (b) `forceReset` exige motivo siempre, no
-   sólo cuando hay rondas afectadas; (c) la guarda audita `tie_resolution_invalidated` incluso
-   cuando el registro ya era `SUPERSEDED` (§26 asigna esa acción al rechazo de la guarda). Los
-   tres están documentados aquí y en el contrato (§27 y §39); el operador puede revertirlos sin
-   afectar al núcleo de F-01.
+   publicada — consecuencia directa de ADR-3I-005: **RATIFICADO (HG-3I-05)**;
+   (b) `forceReset` exige motivo siempre, no sólo cuando hay rondas afectadas: **cubierto
+   por el alcance ya aprobado de HG-3I-02** (`forceReset` + motivo);
+   (c) la guarda audita `tie_resolution_invalidated` incluso cuando el registro ya era
+   `SUPERSEDED` (§26 asigna esa acción al rechazo de la guarda): **sigue pendiente de
+   ratificación explícita**; el código publicado emite `tie_resolution_superseded` sólo en
+   la reapertura (`judgePanelEngine.ts:2650`) y en el reemplazo por escritura
+   (`server.ts:3392`).
+   Los tres están documentados aquí y en el contrato (§27 y §39); el operador puede revertir
+   los no ratificados sin afectar al núcleo de F-01.
 7. **Cobertura de UI por inspección:** AC-3I-15/16/19 no tienen pruebas de componente; el
    cableado se verificó por lectura y por el estado derivado del servidor.
 8. **Ausencia oficial de punta a punta:** la ruta `POST /api/scores/absent` no se ejercita en
@@ -314,33 +341,51 @@ Abierto  (P3) PUT /api/scores/:id sin guarda de estado publicado          → DE
 ## 23. Diferidos
 
 ```text
-DEFERRED-3I-01  D-01 round_version_conflict → currentRound
-DEFERRED-3I-02  B-3 scaleMin · B-4 maxQualifiers visible al juez · B-5 ocho reglas
+DEFERRED-3I-01  3I-D-01 round_version_conflict → currentRound
+DEFERRED-3I-02  3I-B-03 scaleMin · 3I-B-04 maxQualifiers visible al juez · 3I-B-05 ocho reglas
 DEFERRED-3I-03  CERRADO en 3I: definición de TieResolutionRecord unificada
-DEFERRED-3I-04  20 derivas documentales (token corrupto, cierres 3G/3H ausentes)
-DEFERRED-3I-05  F-03 · F-05 · F-06 · F-07 · F-08 · F-10
+DEFERRED-3I-04  20 derivas documentales (token corrupto, cierres 3G/3H ausentes). Su inventario
+                NO es auditable desde el repositorio: no existe informe de Discovery 3I en el
+                árbol. Sigue abierto.
+DEFERRED-3I-05  3I-F-03 · 3I-F-05 · 3I-F-06 · 3I-F-07 · 3I-F-08 · 3I-F-10
 DEFERRED-3I-06  SQLite production cutover
 DEFERRED-3I-07  heats · ponderado · multi-competencia · penalty_judge · analytics · UI mayor
-DEFERRED-3I-08  Exigir reapertura previa a una corrección sobre ronda publicada
+DEFERRED-3I-08  Exigir reapertura previa a una corrección sobre ronda publicada. SIGUE ABIERTO.
+                Su alcance declarado es más estrecho que la exposición real: la lectura del
+                código confirma la misma ausencia de guarda de ronda en
+                POST /api/scores/administrative-correction, en la ruta de ausencia oficial
+                (POST /api/dancers/:id/official-absence) y en POST /api/admin/restore (que no
+                pasa por reset_finality). Su ampliación requiere HG-3J-02 (PENDING).
 ```
+
+Los `3I-F-xx` / `3I-B-xx` / `3I-D-xx` son hallazgos de la Discovery 3I (no los `F-xx` de Fase
+2B/2D ni los `F-xx` de caso de prueba de borrado). Ver "Registro de identificadores" en
+`docs/ROADMAP.md`.
 
 ## 24. Estado Git
 
+> **Instantánea previa al cierre Git (registro histórico, no reescribir).** Este bloque describe el
+> árbol de trabajo justo antes de commitear. El estado vigente del repositorio tras el cierre
+> está en **§41 — Cierre Git**.
+
 ```text
 sin commit · sin push · sin staging
-12 modificados + 6 nuevos (exactamente los declarados en §4)
-git diff --stat: 12 files changed, 1081 insertions(+), 91 deletions(-)
+12 modificados + 6 nuevos (18 en total; §4 enumera 15 — ver la nota de §4 y §41.2)
+git diff --stat: 12 files changed, 1081 insertions(+), 91 deletions(-)   ← diff pre-commit
 package.json / package-lock.json / bun.lock / server_db.json: sin tocar
 ```
 
 ## 25. Veredicto final
 
 ```text
-READY FOR GIT CLOSURE
+CLOSED — GIT CLOSURE PERFORMED (87692645e59fc7c137e13904f8e527dbd43d04db)
 ```
 
 F-01 cerrado en aplicación y en proyección; F-09 acotado; F-02 y F-04 implementados dentro de
-su alcance aprobado; 3E–3H sin regresión; `server_db.json` intacto; sin commit ni push.
+su alcance aprobado; 3E–3H sin regresión; `server_db.json` intacto; commit `8769264` publicado
+y `HEAD == origin/main`. Los dos puntos que quedaban pendientes de ratificación
+(`409 round_not_mutable` sobre ronda publicada y la desviación no recursiva de §18.1) fueron
+ratificados como **HG-3I-05** y **HG-3I-06** durante el cierre. Detalles en §41.
 
 Auditoría final independiente: `READY WITH FIXES` en la primera pasada. Los puntos señalados
 eran de documentación y de superficie (matriz de AC desalineada, `round_not_mutable` sin fila
@@ -350,5 +395,116 @@ la matriz de §20 ahora reproduce AC-3I-01..20 del contrato, §27 y §37/§38 de
 actualizados, `forceReset` exige motivo siempre, y la aserción del test 21 verifica el binding
 real del historial. No quedan P0/P1.
 
-Quedan dos puntos que requieren **ratificación del operador**, documentados en §22.6: el
-`409 round_not_mutable` sobre ronda publicada y la desviación no recursiva de §18.1.
+Los dos puntos que quedaban pendientes de **ratificación del operador** — el
+`409 round_not_mutable` sobre ronda publicada y la desviación no recursiva de §18.1 — fueron
+**ratificados durante el cierre Git**: HG-3I-05 y HG-3I-06 (§2 y §41). Queda un único punto de
+ratificación abierta, de superficie menor: el ítem (c) de §22.6 (la auditoría
+`tie_resolution_invalidated` en el rechazo de la guarda sobre un registro ya `SUPERSEDED`).
+
+---
+
+## 41. Cierre Git
+
+```text
+commit          87692645e59fc7c137e13904f8e527dbd43d04db
+mensaje         feat(3i): complete tie resolution invalidation and result integrity
+fecha           2026-10-25
+rama            main
+HEAD            87692645e59fc7c137e13904f8e527dbd43d04db
+origin/main     87692645e59fc7c137e13904f8e527dbd43d04db   (HEAD == origin/main)
+staging         EMPTY
+árbol           limpio (git status --porcelain sin salida)
+```
+
+### 41.1 Qué cambió respecto de la instantánea de §24
+
+§24 y §1 conservan, sin reescribir, el estado del árbol **antes** del cierre. La diferencia es
+la que sigue:
+
+| | Instantánea (§24, pre-cierre) | Estado vigente (§41) |
+|---|---|---|
+| HEAD | `6dbb0c877a459fdf87f13bf6d85f2a07225ac3f7` | `87692645e59fc7c137e13904f8e527dbd43d04db` |
+| `origin/main` | `6dbb0c877a459fdf87f13bf6d85f2a07225ac3f7` | `87692645e59fc7c137e13904f8e527dbd43d04db` |
+| staging | vacío | vacío |
+| árbol | 12 modificados + 6 nuevos sin commitear | limpio |
+| diff | `12 files changed, 1081 insertions(+), 91 deletions(-)` (sólo archivos con seguimiento) | commit: `18 files changed, 4741 insertions(+), 91 deletions(-)` |
+
+Las 91 eliminaciones coinciden en ambos lados: ningún archivo existente perdió líneas. Las 4741
+inserciones incluyen los renglones de los seis archivos nuevos (este informe, el contrato 3I,
+`tieResolutionIntegrity.ts`, `roundMedalScope.ts`, `tieResolutionApplicability.ts` y el archivo de
+pruebas).
+
+### 41.2 Contenido del commit
+
+```text
+18 files changed, 4741 insertions(+), 91 deletions(-)
+
+NUEVOS (6)
+  docs/PHASE 3 — STEP 3I — ARCHITECTURE CONTRACT.md
+  docs/PHASE 3 — STEP 3I — IMPLEMENTATION REPORT.md
+  src/services/tieResolutionIntegrity.ts
+  src/utils/roundMedalScope.ts
+  src/utils/tieResolutionApplicability.ts
+  test/step3i_tie_resolution_invalidation.test.ts
+
+MODIFICADOS (12)
+  docs/ROADMAP.md
+  docs/PROJECT_CONTEXT.md
+  server.ts
+  src/components/PodiumView.tsx
+  src/components/ResultsExportCenter.tsx
+  src/components/SuperAdminPanel.tsx
+  src/server/sqliteSchema.ts
+  src/services/api.ts
+  src/services/judgePanelEngine.ts
+  src/types/domain.ts
+  src/types/scoring.ts
+  src/utils/roundResults.ts
+
+SIN TOCAR
+  package.json · package-lock.json · bun.lock · server_db.json (gitignored)
+```
+
+### 41.3 Ratificaciones producidas durante el cierre
+
+Dos Human Gates se ratificaron mientras se ejecutaba el cierre Git, al constatarse que la
+implementación ya había materializado ambos comportamientos:
+
+```text
+HG-3I-05  APPROVED  Una ronda published es inmutable para resoluciones de empate nuevas:
+                    POST /api/podium/tie-resolution → 409 round_not_mutable
+                    (conflict.scope = 'tie_resolution'; server.ts:3108-3116).
+                    Re-oficializar exige reapertura formal (ADR-3I-005).
+                    "Do NOT revert this behavior."
+
+HG-3I-06  APPROVED  La desviación NO recursiva de §18.1 queda aceptada y documentada:
+                    el camino de resultados canónicos puede consultar el evaluador de
+                    validez (judgePanelEngine.ts:1657); la proyección material NO puede
+                    volver a consultarlo (judgePanelEngine.ts:1559-1612, applyTieResolution
+                    = false en la línea 1582). La forma estricta con opts.applyResolution
+                    no se implementó y no se exige.
+                    "It must remain documented. Do NOT reopen implementation merely for
+                    this deviation."
+```
+
+Ambos quedan registrados en el contrato (§37) y en §39. El punto (c) de §22.6 (auditoría
+`tie_resolution_invalidated` en el rechazo de la guarda sobre un registro ya `SUPERSEDED`)
+sigue abierto: no existe gate que lo cubra y no se ha modificado.
+
+### 41.4 Verificación en el commit publicado
+
+```text
+npm test             942/942   (913 previas + 29 de 3I)  · 162 suites · 0 fail
+npm run test:all     944/944   (incluye las 2 de navegador) · 164 suites · 0 fail
+npm run test:browser 2/2       (Chromium real)
+lint (tsc --noEmit)  PASS
+server_db.json MD5   7ea3a9cd4e475ad9a17a9b0c6e80c4f0  (antes y después: idéntico)
+```
+
+### 41.5 STOP vigente
+
+La **STOP** que reste tras este cierre se aplica **únicamente a Step 3J**. No se autoriza el
+inicio de ninguna otra fase sin autorización humana explícita. El alcance de Step 3J sigue sin
+definirse (`HG-3J-01 = PENDING`); su Discovery está registrado en `docs/ROADMAP.md` con el
+veredicto `SCOPE UNDEFINED / READY WITH CONDITIONS`. La reconciliación documental de HG-3J-10
+se ejecuta en un commit independiente, exclusivamente sobre documentación.

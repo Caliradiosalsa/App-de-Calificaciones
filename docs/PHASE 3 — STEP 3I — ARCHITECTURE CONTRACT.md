@@ -4,13 +4,13 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | `IMPLEMENTED` · verificación PASS · pendiente de cierre Git |
+| Estado | `IMPLEMENTED` · verificación PASS · **cerrado en Git** (`87692645e59fc7c137e13904f8e527dbd43d04db`, `HEAD == origin/main`) |
 | Baseline | `6dbb0c877a459fdf87f13bf6d85f2a07225ac3f7` (`feat(3h): complete integrity and security hardening`) |
-| Rama | `main`, staging vacío; árbol limpio salvo este documento (único artefacto untracked de 3I) |
+| Rama | `main`, staging vacío, árbol de trabajo limpio; `HEAD == origin/main` en `87692645e59fc7c137e13904f8e527dbd43d04db` |
 | `server_db.json` MD5 | `7ea3a9cd4e475ad9a17a9b0c6e80c4f0` (intacto; no es insumo ni producto de 3I) |
 | Decisión humana | `OPTION 1` — F-01 (P1) + F-09; F-02 y F-04 subordinados |
-| Implementación | **NO AUTORIZADA** por este documento |
-| Alcance documental | Este archivo es el único artefacto de Step 3I |
+| Implementación | **EJECUTADA** bajo HG-3I-01..06 (ratificados por el operador); cerrada en Git en `87692645e59fc7c137e13904f8e527dbd43d04db` |
+| Alcance documental | Contrato 3I (este archivo) + `docs/PHASE 3 — STEP 3I — IMPLEMENTATION REPORT.md`; el resto de artefactos de 3I son código (inventario en el informe §4) |
 
 ---
 
@@ -47,16 +47,22 @@ untracked         docs/PHASE 3 — STEP 3I — ARCHITECTURE CONTRACT.md  (este d
 server_db.json    7ea3a9cd4e475ad9a17a9b0c6e80c4f0
 ```
 
+> **Instantánea de apertura de 3I (histórico, no reescribir).** El estado vigente tras el cierre
+> Git está en §39 y en §41 del informe de implementación. Este bloque se conserva como evidencia
+> del punto de partida.
+
 Steps cerrados: 3A–3D, 3E (52/52), 3F (180), 3G (58), 3H (7).
 Suite documentada al cierre 3H: `npm test` 913/913 · `test:all` 915/915 · browser 2/2.
 
 El MD5 anterior es un dato de verificación puntual del operador al abrir 3I. **No** es
 fixture, ni aserción, ni criterio de aceptación de la suite de 3I (AC-3I-12).
 
-Documentos normativos vigentes: contratos 3E/3F/3G/3H y sus informes. `docs/ROADMAP.md` y
-`docs/PROJECT_CONTEXT.md` **no** definen Step 3I (Discovery 3I, veredicto
-`ARCHITECTURE DECISION REQUIRED`); la decisión de alcance es humana y está registrada en el
-encabezado.
+Documentos normativos vigentes: contratos 3E/3F/3G/3H y sus informes. `docs/ROADMAP.md:46-71`
+y `docs/PROJECT_CONTEXT.md` ya registran el cierre y la semántica de 3I; **este** contrato sigue
+siendo la autoridad de diseño. La Discovery 3I no está versionada en el repositorio (no existe
+informe de Discovery de ninguna etapa en el árbol): su resultado vive como prosa en §3, §4, §5 y
+§33 de este documento, y la decisión de alcance es humana y está registrada en el encabezado y en
+§37.
 
 ---
 
@@ -89,6 +95,12 @@ mutable; el paso 3 es posible porque nadie compara la resolución con el resulta
 ---
 
 ## 4. F-01 Evidence
+
+> **Nota de lectura.** La tabla E1–E14 y las referencias `archivo:línea` de las §§10, 15, 20, 21,
+> 23, 25, 26 y 28.1 describen el estado **BASELINE** (pre-3I, `6dbb0c8`) en el que se detectó el
+> defecto. Tras la implementación, esas mismas líneas apuntan a otro código. No se reescriben:
+> son la evidencia histórica del defecto. Las ubicaciones vigentes están en §39 y en el informe de
+> implementación.
 
 | # | Evidencia | Archivo:línea | Qué prueba |
 |---|---|---|---|
@@ -149,10 +161,15 @@ completo y verificable.
 ```text
 heats · weighted scoring · multi-competition · penalty_judge · analytics
 SQLite production cutover · rediseño de UI · escala por ruleset · carryover
-B-3 scaleMin · B-4 maxQualifiers visible al juez · B-5 ocho reglas oficiales
-D-01 round_version_conflict → currentRound
-F-03 · F-05 · F-06 · F-07 · F-08 · F-10
+3I-B-03 scaleMin · 3I-B-04 maxQualifiers visible al juez · 3I-B-05 ocho reglas oficiales
+3I-D-01 round_version_conflict → currentRound
+3I-F-03 · 3I-F-05 · 3I-F-06 · 3I-F-07 · 3I-F-08 · 3I-F-10
 ```
+
+> Los `3I-F-xx` / `3I-B-xx` / `3I-D-xx` de este documento son hallazgos de la Discovery 3I. **No**
+> son los `F-xx` de Fase 2B/2D (`server.ts`, `src/services/api.ts`) ni los `F-xx` de caso de
+> prueba de borrado (`test/score_delete_finality_closed_published.test.ts`). Ver "Registro de
+> identificadores" en `docs/ROADMAP.md`.
 
 Ninguno se resuelve silenciosamente ni se convierte en requisito implícito de 3I.
 
@@ -607,21 +624,39 @@ Propiedades exigidas:
 - Sin resolución válida, el resultado es el matemático (`isTied: true`); el sistema no
   inventa un orden.
 
-**Invariante anti-recursión (obligatoria):**
+**Invariante anti-recursión (obligatoria, forma implementada):**
 
 ```text
-materialProjection(round, state)        → llama calculateRoundResults DIRECTAMENTE
-                                          con options.applyTieResolution = false
-                                        → comparte la resolución de ámbito/snapshot
-                                          mediante un helper puro
-                                        → PROHIBIDO llamar a computeRoundCanonicalResults
-                                        → PROHIBIDO llamar a evaluateTieResolutionValidity
+materialProjection(round, state)      → llama calculateRoundResults DIRECTAMENTE
+                                         con options.applyTieResolution = false
+                                       → NO llama a computeRoundCanonicalResults
+                                       → NO llama a evaluateTieResolutionValidity
 
-evaluateTieResolutionValidity(round, state, projection) → nunca construye proyecciones
+evaluateTieResolutionValidity({record, projection, publicationHistory})
+                                      → recibe la proyección ya calculada
+                                      → nunca construye proyecciones
 
-computeRoundCanonicalResults(round, state, opts?) → opts.applyResolution (default true)
-                                        → PROHIBIDO llamar al evaluador de validez
+computeRoundCanonicalResults(round, state)
+                                      → SIN objeto de opciones: no existe
+                                        opts.applyResolution
+                                      → consulta evaluateTieResolutionValidity UNA vez,
+                                        ANTES de calcular el ranking
+                                      → aplica la resolución SÓLO si validity.valid === true
 ```
+
+**Desviación documentada y ratificada (HG-3I-06):** el camino de resultados canónicos **puede**
+consultar `evaluateTieResolutionValidity`; lo que **no** puede es volver a consultarlo desde dentro
+de la proyección material. Es decir: el evaluador de validez es admisible *aguas arriba* de la
+proyección, nunca *dentro* de ella. La forma estricta descrita en la primera redacción de este
+apartado (`opts.applyResolution`, con `computeRoundCanonicalResults` prohibido llamar al
+evaluador) **no se implementó y no se exige**: el código publicado no expone ese parámetro
+(`grep -rn "applyResolution" src/ server.ts test/` → 0 coincidencias). El predicado que sí
+gobierna la aplicación es la **validez** (`if (validity.valid) tieResolution = storedRecord`), y su
+efecto observable es el mismo que exige el contrato: sin resolución válida, el resultado es el
+matemático (`isTied: true`) y el sistema no inventa un orden.
+
+> **No reintroducir `opts.applyResolution`.** Añadirlo reabriría el defecto F-01 (aplicación
+> ciega de una resolución obsoleta) y rompería la suite de 3I.
 
 La firma que se guarda al registrar y la que se compara al finalizar **deben** venir de la
 misma función (`materialProjection`), o la comparación no significa nada.
@@ -767,9 +802,8 @@ Sin endpoints nuevos. Sin endpoints de "reactivar" o "borrar" resoluciones.
 
 ## 23. Domain Model Impact
 
-- `TieResolutionRecord` (definido **dos veces**: `src/types/domain.ts:775-788` y
-  `src/types/scoring.ts:303-315`, con `roundId?` opcional solo en la segunda) recibe campos
-  **opcionales**:
+- `TieResolutionRecord` (hoy con **definición única** en `src/types/domain.ts:832-856`;
+  `src/types/scoring.ts:59` reexporta el tipo y ya no lo declara) recibe campos **opcionales**:
 
 ```text
 status?: 'active' | 'superseded' | 'invalidated'
@@ -783,13 +817,12 @@ invalidatedReason?: 'result_changed' | 'round_reopened' | 'score_corrected'
 history?: TieResolutionRecord[]
 ```
 
-- **Ambas definiciones se actualizan en el mismo cambio.** El tipo realmente consumido es
-  `src/types/scoring.ts:303-315` (vía `AppDatabaseState.tieResolutions`);
-  `src/types/domain.ts:775-788` solo alimenta `TieDetection.resolution` (`domain.ts:800`).
-  Como los campos son opcionales, el compilador **nunca** detectará el olvido: la divergencia
-  silenciosa es el resultado por defecto. La verificación es por inspección en W1, no por
-  `tsc`. DEFERRED-3I-03 cubre **solo** la unificación de las dos definiciones, no la
-  adición de campos.
+- **La unificación se ejecutó (DEFERRED-3I-03 cerrado).** El tipo realmente consumido es
+  `src/types/domain.ts:832-856` (vía `AppDatabaseState.tieResolutions`,
+  `src/types/scoring.ts:385`); `src/types/scoring.ts` reexporta el mismo tipo
+  (`src/types/scoring.ts:59`) y alimenta `TieDetection.resolution` (`domain.ts:869`). Ya no hay dos
+  definiciones que puedan divergir: el compilador detecta cualquier divergencia restante. La
+  verificación de la unificación fue por inspección en W1 y por `tsc` (`npm run lint` PASS).
 - `materialProjection` / `resultSignature` / `evaluateTieResolutionValidity` viven en el
   motor (`src/services/`) y son puros: sin I/O, sin mutación.
 - `AuditActionType` (`src/types/domain.ts:915+`) gana: `tie_resolution_superseded`,
@@ -988,11 +1021,13 @@ schema_v3_migration_legacy_quadruple_unchanged
 reopen_preserves_publication_history · previous_published_result_traceable
 ```
 
-Riesgo de regresión señalado por los revisores y **pendiente de confirmar en ejecución**:
-`test/step3g_regression_invariants.test.ts:203-260` construye un empate 4–5 con
-`additionalMedalists:1` y espera cerrar sin `forceClose`. Si ese empate satisface
-`requiresDebateNotification`, el test ya estaría en tensión con 3F y debe aclararse **antes**
-de fijar el baseline de 3I. No se modifica ninguna aserción para acomodar 3I.
+Riesgo de regresión señalado por los revisores, **aclarado en ejecución**: el archivo
+`test/step3g_regression_invariants.test.ts` fija `additionalMedalists: 1` en el estado de prueba
+(líneas 56 y 64) y cierra la ronda en la línea 257 **sin** `forceClose`; no contiene ninguna
+aparición de `forceClose`. La suite de 3I no modificó ninguna aserción de ese archivo
+(`git show 8769264 -- test/step3g_regression_invariants.test.ts` no devuelve cambios): la tensión
+con 3F **no se materializó** y queda confirmada por la corrida verde (`npm test` 942/942 ·
+`test:all` 944/944).
 
 Prohibido: relajar aserciones existentes para acomodar 3I. Si una prueba verde falla, es
 hallazgo de arquitectura, no de test.
@@ -1011,8 +1046,9 @@ Actualizaciones obligatorias dentro de la implementación:
 | Este contrato | Se marca `IMPLEMENTED` al cerrar, sin reescribir decisiones |
 
 No se corrigen en 3I las 20 derivas documentales de la Discovery (token corrupto
-`ROADMAP.md:546`, totales obsoletos, referencias a archivos inexistentes): son
-DEFERRED-3I-04 y no afectan integridad.
+`ROADMAP.md:573` — línea verificada en el archivo vigente; totales obsoletos, referencias a
+archivos inexistentes): son DEFERRED-3I-04 y no afectan integridad. **Su inventario no es
+auditable desde el repositorio**: no existe informe de Discovery 3I en el árbol.
 
 ---
 
@@ -1039,20 +1075,33 @@ publicación cambia el resultado sin guarda (§28.1, DEFERRED-3I-08). 3I lo hace
 ## 33. Deferred Decisions
 
 ```text
-DEFERRED-3I-01  D-01 round_version_conflict → currentRound (P3, no alcanzable por juez)
-DEFERRED-3I-02  B-3 scaleMin · B-4 maxQualifiers visible al juez · B-5 ocho reglas oficiales
-DEFERRED-3I-03  Unificación de las dos definiciones de TieResolutionRecord (drift de dominio)
-DEFERRED-3I-04  20 derivas documentales de la Discovery (incluye cierres 3G/3H ausentes)
-DEFERRED-3I-05  F-03 (scaleMin server-side) · F-05 (guard `=== 3`) · F-06 (drift no renderizado)
-                · F-07 (congelado prematuro) · F-08 (suite acoplada a server_db.json)
-                · F-10 (25 tests SQLite omitidos en silencio)
+DEFERRED-3I-01  3I-D-01 round_version_conflict → currentRound (P3, no alcanzable por juez)
+DEFERRED-3I-02  3I-B-03 scaleMin · 3I-B-04 maxQualifiers visible al juez · 3I-B-05 ocho reglas oficiales
+DEFERRED-3I-03  CERRADO en 3I: unificación de las dos definiciones de TieResolutionRecord
+                (definición única en src/types/domain.ts; src/types/scoring.ts reexporta)
+DEFERRED-3I-04  20 derivas documentales de la Discovery (incluye cierres 3G/3H ausentes).
+                Su inventario NO es auditable desde el repositorio: no existe informe de
+                Discovery 3I en el árbol. Sigue abierto.
+DEFERRED-3I-05  3I-F-03 (scaleMin server-side) · 3I-F-05 (guard `=== 3`) · 3I-F-06 (drift no renderizado)
+                · 3I-F-07 (congelado prematuro) · 3I-F-08 (suite acoplada a server_db.json)
+                · 3I-F-10 (25 tests SQLite omitidos en silencio)
 DEFERRED-3I-06  SQLite production cutover (Etapa 4/7)
 DEFERRED-3I-07  heats · weighted scoring · multi-competition · penalty_judge · analytics · UI mayor
 DEFERRED-3I-08  Corrección administrativa posterior a la publicación (PUT /api/scores/:id sin
                 guarda de estado de ronda). Bloquearla o exigir reapertura previa es una
                 restricción nueva de negocio: requiere decisión humana. 3I sólo la hace
                 visible (derivada-stale + drift de cualificación).
+                ALCANCE DECLARADO MÁS ESTRECHO QUE LA EXPOSICIÓN REAL: la lectura del
+                código confirma la misma ausencia de guarda de ronda en
+                POST /api/scores/administrative-correction, en la ruta de ausencia oficial
+                (POST /api/dancers/:id/official-absence) y en POST /api/admin/restore (que
+                no pasa por reset_finality). El diferido SIGUE ABIERTO; su ampliación
+                requiere una Human Gate (HG-3J-02, PENDING).
 ```
+
+Los identificadores `3I-F-xx` / `3I-B-xx` / `3I-D-xx` son hallazgos de la Discovery 3I (no los
+`F-xx` de Fase 2B/2D ni los `F-xx` de caso de prueba de borrado). Ver "Registro de identificadores"
+en `docs/ROADMAP.md`.
 
 Ninguno se promueve silenciosamente. Retirar W3 o W4 no altera el resto.
 
@@ -1148,7 +1197,8 @@ El 409 lleva `reason` (motivo material, derivado con orden fijo) y `resolutionSt
 obligado a los clientes a interpretar el mismo string de dos formas incompatibles.
 
 **ADR-3I-012 — La suite de 3I no toca `server_db.json`.**
-F-08 (34 MD5 hardcodeados en 31 archivos contra un archivo gitignorado) queda diferido; 3I no
+F-08 (34 MD5 hardcodeados en 32 archivos — 31 si se excluye `test/browser/` — contra un
+archivo gitignorado) queda diferido; 3I no
 lo reproduce. La verificación de 3I usa un archivo temporal fuera del repo, y la invariancia
 del archivo real se comprueba fuera de la suite.
 
@@ -1160,7 +1210,8 @@ del archivo real se comprueba fuera de la suite.
 W1 — Núcleo de identidad material                        (base, sin dependencias)
      materialProjection (awarded + debateTieGroups + qualificationCut)
      resultSignature · evaluateTieResolutionValidity · normalizeTieResolutionRecord
-     modelo de estado/historial · defaults legacy · AMBAS definiciones del tipo
+     modelo de estado/historial · defaults legacy · tipo unificado (definición única en
+     src/types/domain.ts; src/types/scoring.ts reexporta)
 
 W2 — Guardas y aplicación                                (depende de W1)
      finalizeRound guard (motor puro) · persistencia en respondWithRoundError
@@ -1193,18 +1244,28 @@ Cada workstream cierra con su propia verificación; no se encadenan sin revisió
 | **HG-3I-02** | Aprueba el cambio de comportamiento de `POST /api/admin/reset` (409 por defecto, `forceReset` con motivo) o retira W4 | **APROBADO** |
 | **HG-3I-03** | Confirma que el ámbito premiado congelado sigue siendo la autoridad y que 3I no toca la detección (podio 3, medallistas adicionales 0..10, debate solo en ronda final) | **APROBADO** |
 | **HG-3I-04** | Autoriza el inicio de implementación de 3I (sin este gate, este contrato no se ejecuta) | **APROBADO** |
+| **HG-3I-05** | Una ronda `published` es inmutable para resoluciones de empate nuevas: `POST /api/podium/tie-resolution` contra una ronda publicada responde `409 round_not_mutable` (`conflict.scope = 'tie_resolution'`). Re-oficializar exige reapertura formal (ADR-3I-005). *"Do NOT revert this behavior."* | **APROBADO** |
+| **HG-3I-06** | La desviación **no recursiva** respecto de §18.1 queda **aceptada y documentada**: el camino de resultados canónicos puede consultar el evaluador de validez; la proyección material **no** puede volver a consultarlo (invariante anti-recursión). *"It must remain documented. Do NOT reopen implementation merely for this deviation."* | **APROBADO** |
 
-Los cuatro gates fueron aprobados por el operador en la autorización de implementación. La
-aprobación no se autoasigna dentro del repositorio: si el operador retira HG-3I-01 o HG-3I-03,
+Los gates HG-3I-01..04 fueron aprobados por el operador en la autorización de implementación.
+HG-3I-05 y HG-3I-06 se ratificaron **durante la ejecución del cierre Git de 3I** (commit
+`87692645e59fc7c137e13904f8e527dbd43d04db`), al constatarse que la implementación ya había
+materializado ambos comportamientos: el `409 round_not_mutable` sobre ronda publicada
+(`server.ts:3108-3116`) y la consulta del evaluador de validez desde
+`computeRoundCanonicalResults` (`src/services/judgePanelEngine.ts:1657`).
+
+La aprobación no se autoasigna dentro del repositorio: si el operador retira HG-3I-01 o HG-3I-03,
 la implementación debe revertirse a `ARCHITECTURE DECISION REQUIRED`; si retira HG-3I-02, se
-retira W4 y el resto continúa.
+retira W4 y el resto continúa; si retira HG-3I-05, se revierte el bloqueo de `published` en la
+escritura de resoluciones; si retira HG-3I-06, se exige la forma estricta de §18.1 (el camino
+canónico deja de consultar el evaluador de validez).
 
 ---
 
 ## 38. Final Architecture Verdict
 
 ```text
-IMPLEMENTED — HG-3I-01..04 APPROVED
+IMPLEMENTED — HG-3I-01..06 APPROVED
 ```
 
 Condiciones declaradas:
@@ -1221,29 +1282,36 @@ Condiciones declaradas:
    migración, ni activación de trabajo diferido. La única regla operativa nueva es la
    codificación de B-2 (ADR-3I-003/005/009/010), aprobada por HG-3I-01, más las guardas
    administrativas de W4 (HG-3I-02).
-5. Los cuatro gates humanos fueron **aprobados** por el operador (HG-3I-01..04) antes de
-   implementar; su constancia vive fuera del árbol de código.
+5. Los gates humanos fueron **aprobados** por el operador (HG-3I-01..04 antes de implementar;
+   HG-3I-05 y HG-3I-06 durante la ejecución del cierre Git); su constancia vive fuera del árbol
+   de código.
 
 **Riesgo residual declarado:** la corrección administrativa posterior a la publicación
 (DEFERRED-3I-08) cambia el resultado sin guarda; 3I la hace visible, no la bloquea, porque
 bloquearla es una decisión de negocio no aprobada.
 
-**Detención.** Este documento no autoriza implementación, ni commit, ni push, ni inicio de
-fases posteriores.
+**Detención.** La implementación de 3I se ejecutó bajo HG-3I-01..06 y se cerró en Git en
+`87692645e59fc7c137e13904f8e527dbd43d04db` (`HEAD == origin/main`). A partir de ahí este documento
+**no** autoriza el inicio de fases posteriores: la **STOP** vigente se aplica únicamente a
+**Step 3J**, cuyo alcance sigue sin definirse (`HG-3J-01 = PENDING`) y que requiere una Human
+Gate explícita antes de redactar su Architecture Contract.
 
 ---
 
 ## 39. Implementation Status (3I)
 
 ```text
-IMPLEMENTED · verificación PASS · sin commit ni push
+IMPLEMENTED · verificación PASS · cerrado en Git
+commit 87692645e59fc7c137e13904f8e527dbd43d04db · rama main · HEAD == origin/main
 ```
 
-Informe: `docs/PHASE 3 — STEP 3I — IMPLEMENTATION REPORT.md`.
+Informe: `docs/PHASE 3 — STEP 3I — IMPLEMENTATION REPORT.md` (§41 — Cierre Git).
 
 Desviación documentada y no recursiva respecto de §18.1: `computeRoundCanonicalResults`
 consulta el evaluador de validez para no aplicar una resolución obsoleta cuando lo llama un
 consumidor que no valida (exportaciones, deriva de cualificación). El constructor de la
 proyección (`computeRoundMaterialProjection`) **no** vuelve a llamarlo, así que no hay
-recursión. Se deja constancia para que el operador pueda exigir la forma estricta si lo
-prefiere.
+recursión. Esta desviación está **ratificada** por **HG-3I-06**: se acepta y se mantiene
+documentada; no se reabre la implementación por ella. La forma estricta con
+`opts.applyResolution` no se implementó (ese parámetro no existe en el código publicado) y no se
+exige.

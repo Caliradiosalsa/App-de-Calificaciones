@@ -85,9 +85,9 @@ Iconos: `icon-192.png`, `icon-512.png`, `icon-180.png` (apple-touch-icon) e
 
 ## Estado actual
 
-Este directorio está conectado al repositorio GitHub `Caliradiosalsa/App-de-Calificaciones`, en `main` siguiendo `origin/main`. El código base local parte del commit `4122f97818ec2b20ef810cf4387a0148ab99cb41`. Los documentos locales de contexto y roadmap se mantienen como cambios de trabajo hasta que se revisen y se decida incluirlos en un commit.
+Este directorio está conectado al repositorio GitHub `Caliradiosalsa/App-de-Calificaciones`, en `main` siguiendo `origin/main`. El código base local parte del commit `87692645e59fc7c137e13904f8e527dbd43d04db` (`feat(3i): complete tie resolution invalidation and result integrity`). Los documentos de contexto y roadmap (`docs/ROADMAP.md`, `docs/PROJECT_CONTEXT.md`) y los contratos e informes de cada etapa están versionados en ese mismo commit.
 
-La app existente es React + TypeScript + Vite, servida por Express. La vista local es útil para explorar la fase inicial; aún no debe usarse para una competencia oficial. La autenticación, autorización, sincronización de cambios concurrentes, integridad del podio y operación PWA sin red requieren trabajo.
+La app existente es React + TypeScript + Vite, servida por Express. La vista local es útil para explorar la fase inicial; aún no debe usarse para una competencia oficial: las reglas oficiales de puntuación, desempate, ausencia y cierre siguen pendientes de aprobación del comité organizador (`docs/PROJECT_CONTEXT.md` §6). La autenticación, la sincronización de cambios concurrentes y la operación PWA sin red requieren trabajo. La **integridad del podio** avanzó en Step 3I: la resolución de empate dejó de ser una autorización permanente (firma material del resultado, estados persistidos `active`/`superseded`/`invalidated`, guarda de finalización antes de publicar, ámbito premiado congelado en la exportación). Siguen abiertos el diferido `DEFERRED-3I-08` (corrección administrativa sobre una ronda ya publicada, sin guarda de estado) y los hallazgos de integridad registrados en `docs/ROADMAP.md` bajo el Discovery de la etapa siguiente, cuyo alcance todavía no está definido.
 
 ## Documentación de trabajo
 

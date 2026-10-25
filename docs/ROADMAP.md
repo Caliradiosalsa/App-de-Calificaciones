@@ -45,8 +45,10 @@ Trabajo secuencial: cierra la etapa actual y revisa sus resultados antes de inic
 
 ### Cierre formal de la etapa: Step 3I (Tie Resolution Invalidation & Result Integrity)
 
-**STATUS:** IMPLEMENTED / pendiente de cierre Git
+**STATUS:** READY / CLOSED / PUBLISHED
+**Implementation:** CLOSED
 **Verification:** PASS
+**Git closure:** `87692645e59fc7c137e13904f8e527dbd43d04db` · rama `main` · `HEAD == origin/main`
 **Alcance:** identidad material del resultado (`resultSignature`) · validez de la resolución de
 empate vinculada al resultado vigente · estados `ACTIVE`/`SUPERSEDED`/`INVALIDATED` con historial
 plano no destructivo · guarda de finalización antes de publicar · aplicación de `resolvedRanking`
@@ -54,21 +56,165 @@ por grupo de empate, sin parciales · reapertura que retira siempre la autorizac
 indulto legacy acotado (sin snapshot ni historial de publicaciones) · export/preview con ámbito
 premiado congelado · reset administrativo auditado con `409 reset_finality` · frontera de rol de
 `tieResolutions`
-**AC-3I-01…AC-3I-20:** PASS
+**AC-3I-01…AC-3I-20:** PASS con salvedad declarada — AC-3I-15/16/19 se verificaron por inspección
+de código (en 3I no existen pruebas de componente/DOM); AC-3I-12 se verificó por escaneo de
+`test/` (F-08 sigue diferido); la ruta `POST /api/scores/absent` no se ejercita de punta a punta
+en la suite de 3I.
 
 ```text
 npm test 942/942 · test:all 944/944 · test:browser 2/2 · lint PASS · build PASS
 Step3E 52/52 · failures 0 · cancelled 0 · skipped 0
 Pruebas nuevas de 3I: 29 · server_db.json MD5 intacto
+Cierre Git: 8769264 · HEAD == origin/main (87692645e59fc7c137e13904f8e527dbd43d04db)
 Informe: docs/PHASE 3 — STEP 3I — IMPLEMENTATION REPORT.md
 ```
 
-**Diferido registrado:** `post-publicación PUT /api/scores/:id` sin guarda de estado
-(DEFERRED-3I-08); `score_corrected` sombreado por `qualification_changed` en el orden fijo del
-contrato; `round_version_conflict → currentRound` (D-01) y los pendientes B-3/B-4/B-5.
+**Diferido registrado (contrato 3I §33; ninguno se promueve silenciosamente):**
+`DEFERRED-3I-01` 3I-D-01 `round_version_conflict → currentRound` (P3, no alcanzable por juez) ·
+`DEFERRED-3I-02` 3I-B-03 `scaleMin` · 3I-B-04 `maxQualifiers` visible al juez · 3I-B-05 ocho reglas oficiales ·
+`DEFERRED-3I-03` **cerrado en 3I** (definición única de `TieResolutionRecord` en `src/types/domain.ts`) ·
+`DEFERRED-3I-04` 20 derivas documentales (su inventario **no es auditable desde el repositorio**: no existe
+informe de Discovery 3I en el árbol; sigue abierto) ·
+`DEFERRED-3I-05` 3I-F-03 (`scaleMin` server-side) · 3I-F-05 (guard `=== 3`) · 3I-F-06 (drift no renderizado) ·
+3I-F-07 (congelado prematuro) · 3I-F-08 (suite acoplada a `server_db.json`) · 3I-F-10 (25 tests SQLite omitidos
+en silencio) ·
+`DEFERRED-3I-06` SQLite production cutover (Etapa 4/7) ·
+`DEFERRED-3I-07` heats · ponderación · multi-competencia · `penalty_judge` · analítica · UI mayor ·
+`DEFERRED-3I-08` corrección administrativa posterior a la publicación. **Alcance declarado más estrecho
+que la exposición real:** la lectura del código confirma la misma ausencia de guarda de ronda en
+`POST /api/scores/administrative-correction`, en la ruta de ausencia oficial
+(`POST /api/dancers/:id/official-absence`) y en `POST /api/admin/restore`, que no pasa por
+`reset_finality`. El diferido **sigue abierto**; su ampliación requiere `HG-3J-02` (PENDING).
 
-**Puerta humana:** este bloque **no** autoriza Step 3J ni el cierre Git. Ambos requieren
-autorización explícita.
+**Riesgos residuales de 3I (no son diferidos con ID):** `score_corrected` sombreado por
+`qualification_changed` en el orden fijo del contrato (informe 3I §22.2) · desviación documentada de
+§18.1, **ratificada** por HG-3I-06 (informe 3I §22.3) · ítem (c) de §22.6 pendiente de ratificación ·
+ausencia oficial no ejercitada de punta a punta en la suite de 3I (§22.8).
+
+**Puerta humana:** el cierre Git de 3I **sí se realizó**, con autorización explícita del operador
+(externa al repositorio) y commit `87692645e59fc7c137e13904f8e527dbd43d04db` publicado en
+`origin/main`. Este bloque **no** autoriza el inicio de Step 3J, ni la implementación de ningún
+hallazgo, ni la creación de su Architecture Contract: el alcance de 3J sigue sin definirse
+(`HG-3J-01 = PENDING`). Ver el bloque de gobernanza de Step 3J más abajo.
+
+### Step 3J — Discovery de alcance (sin contrato, sin implementación)
+
+**STATUS:** DISCOVERY COMPLETE · **Alcance:** SCOPE UNDEFINED · **Veredicto:** READY WITH CONDITIONS
+**Provenance:** Discovery de Step 3J ejecutado en modo lectura sobre
+`87692645e59fc7c137e13904f8e527dbd43d04db` (`HEAD == origin/main`), con 8 subagentes de solo lectura,
+112 rutas enumeradas, 32 hallazgos consolidados y 7 huecos de seguridad confirmados. El informe
+completo **no está versionado** en el repositorio; este registro conserva su resultado operativo.
+**Puerta humana:** este bloque **NO AUTORIZA** la implementación de Step 3J, **NO** crea un
+Architecture Contract y **NO** convierte ningún hallazgo en requisito de implementación. La
+definición del alcance es la decisión humana `HG-3J-01` y sigue en `PENDING`.
+
+#### Hallazgos DJ-01…DJ-32 — identificados, no implementados
+
+Los IDs quedan anclados aquí para que no se reutilicen. `P1`=bloqueante · `P2`=alto · `P3`=medio ·
+`P4`=bajo. Ningún `DJ-xx` está implementado.
+
+| ID | Sev | Título | Estado |
+| :--- | :--- | :--- | :--- |
+| DJ-01 | P1 | No hay artefacto de resultado canónico: cada superficie recalcula en vivo el resultado publicado | identificado, no implementado |
+| DJ-02 | P1 | La corrección administrativa posterior a la publicación reescribe el resultado oficial y deja obsoleta la cualificación congelada | identificado, no implementado |
+| DJ-03 | P1 | La ausencia oficial puede confirmarse o revocarse en una ronda ya publicada | identificado, no implementado |
+| DJ-04 | P1 | `POST /api/dancers` reemplaza el participante sin guarda ni auditoría y borra o falsifica `officialAbsence` | identificado, no implementado |
+| DJ-05 | P1 | La rúbrica que valida la nota de un juez se resuelve desde la ronda equivocada | identificado, no implementado |
+| DJ-06 | P1 | Cada juez recibe las notas, los votos de podio y la presencia de todos los demás jueces | identificado, no implementado |
+| DJ-07 | P1 | El rastro de auditoría es de solo escritura y 9 mutaciones que deciden el resultado no dejan asiento | identificado, no implementado |
+| DJ-08 | P2 | El acta exportada no es autoverificable y puede contener rondas no publicadas | identificado, no implementado |
+| DJ-09 | P2 | `POST /api/admin/restore` evita la guarda `reset_finality` | identificado, no implementado |
+| DJ-10 | P2 | El catálogo de penalizaciones, el mínimo de penalización y el método de agregación no se congelan por ronda | identificado, no implementado |
+| DJ-11 | P2 | Cliente y servidor redondean la nota del juez con políticas distintas | identificado, no implementado |
+| DJ-12 | P2 | Dos superficies evitan el helper compartido de ámbito de premios congelado → fuga de configuración viva | identificado, no implementado |
+| DJ-13 | P2 | `migrateState` coacciona en silencio colecciones malformadas → borrado de auditoría y bloqueo total del sistema | identificado, no implementado |
+| DJ-14 | P2 | Un fallo de persistencia se reporta como HTTP 400 y filtra la ruta absoluta del servidor | identificado, no implementado |
+| DJ-15 | P2 | No hay ruta operativa de recuperación; borrar `server_db.json` arranca vacío en silencio y una restauración rechazada se reporta como exitosa | identificado, no implementado |
+| DJ-16 | P2 | 13 de 18 respuestas de conflicto no llevan código legible por máquina; el estado HTTP se infiere de prosa en español | identificado, no implementado |
+| DJ-17 | P2 | La red de regresión de 3I tiene un solo archivo: revertir `8769264` deja la suite verde | identificado, no implementado |
+| DJ-18 | P3 | El ciclo de vida de la ronda no tiene UI: no se crean rondas ni se asignan paneles ni `roundType`/`additionalMedalists` | identificado, no implementado |
+| DJ-19 | P3 | El cliente ofrece acciones que el servidor ya rechaza y ninguna superficie muestra el estado del ciclo de vida | identificado, no implementado |
+| DJ-20 | P3 | Correcciones administrativas, capturas rechazadas, caída del servidor y sesiones caducadas fallan en silencio | identificado, no implementado |
+| DJ-21 | P3 | Dos inconsistencias entre la ruta legacy y la moderna de resolución de empate | identificado, no implementado |
+| DJ-22 | P3 | El universo de la firma material excluye participantes fuera de alcance y firma el corte no resuelto | identificado, no implementado |
+| DJ-23 | P3 | Un empate creado entre el cierre y la publicación se publica sin deliberación | identificado, no implementado |
+| DJ-24 | P3 | Vacíos de validación en las escrituras y mass assignment | identificado, no implementado |
+| DJ-25 | P3 | Los endpoints de reemplazo de colección completa no llevan token de versión → actualizaciones perdidas | identificado, no implementado |
+| DJ-26 | P3 | Deuda de pruebas conocida que condiciona cualquier trabajo de 3J (F-08, F-10, sin CI) | identificado, no implementado |
+| DJ-27 | P4 | Los documentos de las etapas cerradas se contradicen entre sí y con el repositorio | identificado, no implementado |
+| DJ-28 | P4 | Faltan semántica de diálogo y acceso por teclado en las superficies de operador | identificado, no implementado |
+| DJ-29 | P4 | El mismo resultado se presenta bajo tres vocabularios distintos | identificado, no implementado |
+| DJ-30 | P4 | Vacíos de higiene: sesión, DoS e idempotencia | identificado, no implementado |
+| DJ-31 | P4 | Recomputación O(participantes × notas) por ronda en cada sondeo de 2,5 s | identificado, no implementado |
+| DJ-32 | P4 | Implementaciones de autoridad muertas en producción cubiertas por pruebas verdes | identificado, no implementado |
+
+#### Registro de puertas humanas HG-3J-01…HG-3J-10
+
+| Gate | Decide | Estado |
+| :--- | :--- | :--- |
+| **HG-3J-01** | Definición del alcance de Step 3J | **PENDING** |
+| **HG-3J-02** | Política de corrección posterior a la publicación y ampliación de `DEFERRED-3I-08` | **PENDING** |
+| **HG-3J-03** | Roster oficial congelado en `openRound` | **PENDING** |
+| **HG-3J-04A** | Validadores: `scaleMin` y `minPenalty` aplicados | **PENDING** |
+| **HG-3J-04B** | Comportamiento de agregación (los métodos configurados siguen inertes) | **DEFERRED** — no activación; la documentación del método efectivo sigue PENDING |
+| **HG-3J-04C** | Frontera de información entre jueces | **PENDING** |
+| **HG-3J-05** | Artefacto de resultado canónico (`RoundResult`) | **PENDING** |
+| **HG-3J-06** | Estrictez de la frontera legacy | **PENDING** |
+| **HG-3J-07** | Universo y semántica de la firma material | **PENDING** — tres alternativas presentadas, ninguna elegida |
+| **HG-3J-08A** | Fundación de pruebas y CI (cierre de F-08 y F-10) | **PENDING** |
+| **HG-3J-08B** | Cutover de producción a SQLite | **DEFERRED** |
+| **HG-3J-09** | UI del ciclo de vida de ronda | **DEFERRED** |
+| **HG-3J-10** | Reconciliación documental (única modificación autorizada en su ejecución) | **APROBADA** — alcance limitado a lo documental |
+
+Texto íntegro de cada puerta (enunciado, opciones y recomendación): reside en el prompt de la
+ejecución «PHASE 3 — STEP 3J — HUMAN GATES + DOCUMENTATION RECONCILIATION» y **no** está versionado en
+el repositorio. Este cuadro es el registro vigente y resumido.
+
+**HG-3J-07 — las tres alternativas, sin elección:** **A** ampliar el universo de la firma al ranking
+completo · **B** mantener el universo cerrado actual y ratificarlo explícitamente · **C** ampliar la
+tabla de premiados proyectando el corte de cualificación resuelto por separado. Sin ratificar
+además: si `resultSignature` representa un *ordenamiento* o un *conjunto de puntajes*, y si
+`tiedScore` entra o no en la firma. Step 3I no se modifica.
+
+#### Registro de identificadores (prevención de colisiones)
+
+Los IDs de hallazgo se namespacean por paso. Los IDs históricos **no se renumeran**: se califican
+con su prefijo de paso y, cuando hace falta, se conserva el alias original.
+
+| Namespace | Forma canónica | Alcance |
+| :--- | :--- | :--- |
+| Step 3I (Discovery 3I) | `3I-F-xx`, `3I-B-xx`, `3I-D-xx` (antes `F-01..F-10`, `B-3..B-5`, `D-01`) | Hallazgos de la Discovery de 3I. Los aliases originales se conservan en el texto histórico. |
+| Step 3I (deferidos) | `DEFERRED-3I-xx` | Registro de diferidos del contrato 3I §33 |
+| Step 3I (negocio) | `3I-BR-02` (antes `B-2`) | Regla de negocio aprobada de validez de la resolución |
+| Step 3J (Discovery 3J) | `DJ-xx` | Reservado para los hallazgos de la Discovery de 3J. **No se reutiliza.** |
+| Otros pasos | `3E-*`, `3F-*`, `3G-*`, `3H-*` | Prefijos ya usados por sus propios contratos; no se redefinen aquí |
+| Fase 2B/2D y casos de prueba | sin cambios | `F-xx` en `server.ts`/`src/services/api.ts` y `F-xx`/`D-xx`/`I-xx` en `test/` son namespaces **distintos** y quedan fuera del alcance de esta reconciliación (archivos no editables). Se leen en el contexto de su propio archivo. |
+
+Regla para los pasos siguientes: un hallazgo nuevo se registra con el prefijo de su paso
+(`3J-DJ-xx`, `3K-DK-xx`, …). **Ningún ID histórico se renumera.**
+
+#### Puerta de no-autorización
+
+Este bloque **no** autoriza la implementación de Step 3J, **no** habilita ninguna ruta de código y
+**no** habilita CI, UI ni cutover de SQLite. Los `DJ-xx` son hallazgos **identificados, no
+implementados**: convertirlos en requisitos exige una Human Gate ratificada. Sin `HG-3J-01`
+ratificada no existe alcance aprobado; sin el resto de gates ratificadas no existe decisión que las
+ejecute. Condiciones que la Discovery dejó explícitas y que siguen abiertas:
+
+1. `HG-3J-01` debe responderse antes de redactar cualquier Architecture Contract de 3J.
+2. `HG-3J-02` debe **ampliar** `DEFERRED-3I-08` antes de aplicarla: hoy nombra sólo
+   `PUT /api/scores/:id`, y la misma exposición existe en
+   `POST /api/scores/administrative-correction`, en la ruta de ausencia oficial y en
+   `POST /api/admin/restore`.
+3. `HG-3J-07` debe ratificar el universo y la semántica de la firma material de 3I.
+4. La regresión de 3I no está protegida en profundidad (DJ-17): revertir `8769264` deja la suite
+   verde. Cualquier trabajo de 3J que toque los mismos módulos necesita primero esa red.
+5. El Discovery de 3J no está versionado. Persistirlo como
+   `docs/PHASE 3 — STEP 3J — DISCOVERY REPORT.md` requiere una ejecución con autorización de
+   creación de archivos.
+6. `.github/agents/Dev.agent.md` es una copia casi literal de `AGENTS.md` y **no** se actualizó
+   con las invariantes de Step 3I. Queda fuera del alcance de esta reconciliación (archivo no
+   editable en esta ejecución) y debe sincronizarse en una ejecución autorizada.
 
 ### Cierre formal de la etapa: Step 3F (Round Administration, Lifecycle & Qualification)
 

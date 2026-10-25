@@ -40,14 +40,28 @@ Estos requisitos representan acuerdos arquitectónicos confirmados del sistema, 
    - Anuncia el empate a todos los jueces asignados a la ronda.
    - Soporta procedimientos formales de deliberación: votos de conformidad/desacuerdo (`approved: boolean`), notas explicativas y chat/mensajes de debate.
    - El descarte visual de una alerta nunca altera el sentido del voto emitido por un juez.
-   - **Validez de la resolución humana (Step 3I, B-2 aprobada por el operador):** una resolución
+   - **Validez de la resolución humana (Step 3I, regla de negocio `3I-BR-02` — antes `B-2` — aprobada por el operador):** una resolución
      de empate sólo autoriza el resultado sobre el que se deliberó. Se vincula a una **firma
      material** del resultado (`roundId`, snapshot, tipo de ronda, ámbito premiado, podio y
      reconocimientos entregados, grupos de empate y corte de clasificación), calculada **sin**
      aplicar la propia resolución. Si una corrección de notas, penalización, participación o
      clasificación cambia esa firma, la resolución queda `INVALIDATED` y no puede publicar; el
      jurado debe deliberar de nuevo. Los registros no se borran: pasan a `SUPERSEDED` o
-     `INVALIDATED` con su motivo y su historial.
+     `INVALIDATED` con su motivo y su historial. *(Los valores persistidos van en minúscula:
+     `active` · `superseded` · `invalidated`; el estado **derivado** que consume la interfaz añade
+     `stale` · `legacy_valid` · `legacy_stale` · `none`.)*
+   - **Integridad del tie set:** la resolución registrada debe ser una permutación exacta **por grupo
+     de empate**; una permutación cruzada entre dos empates se rechaza en la escritura (400) y la
+     aplicación de `resolvedRanking` es por grupo y sin parciales.
+   - **Ronda publicada:** no admite resoluciones nuevas ni reemplazos (`409 round_not_mutable`);
+     re-oficializar exige reapertura formal.
+   - **Reset administrativo:** `POST /api/admin/reset` responde `409 reset_finality` cuando hay
+     rondas cerradas o publicadas con notas propias; `forceReset` exige motivo, queda auditado y
+     nunca borra rondas, snapshots, cualificaciones ni resoluciones.
+   - **Frontera de rol:** el estado servido a un juez no contiene `resultSignature`,
+     `resultBinding`, `snapshotRef` ni `qualifiedParticipantIds`. La validez se expone como estado
+     derivado `round.deliberation` (`required` · `hasDebateTies` · `resolutionRecorded` ·
+     `resolutionStatus` · `resolutionValid`) para que la interfaz no tenga que deducirla.
    - **Reapertura:** siempre retira la autorización vigente, aunque el resultado vuelva a ser
      idéntico después; se exige una nueva deliberación. La publicación anterior, la cualificación
      congelada y la resolución quedan en historiales append-only.
@@ -55,6 +69,11 @@ Estos requisitos representan acuerdos arquitectónicos confirmados del sistema, 
      bajo el ciclo moderno (sin snapshot y sin historial de publicaciones). Un registro anterior a
      Step 3I sin vínculo material autoriza únicamente si coincide exactamente con el empate
      vigente; si no, se invalida.
+   - **Riesgo residual declarado (no bloqueado):** la corrección administrativa posterior a la
+     publicación cambia el resultado sin guarda (`DEFERRED-3I-08`). Step 3I lo hace visible —estado
+     derivado y drift de clasificación—, no lo bloquea, porque bloquearlo es una decisión de
+     negocio no aprobada. Su alcance declarado es más estrecho que la exposición real (ver
+     `docs/ROADMAP.md`).
 8. **Seguridad y Control de Acceso en el Servidor:**
    - Roles definidos: `superadmin`, `admin`, `judge`.
    - Autenticación segura en el servidor mediante cookies HttpOnly de sesión única (`danza_session`), sin exponer hashes ni tokens en respuestas JSON.
@@ -649,6 +668,14 @@ La implementación del motor de cálculo final, la validación del podio y la pu
 6. **Régimen de Penalizaciones:** ¿Cuáles son las deducciones reglamentarias oficiales, qué faltas las causan y qué rol tiene atribución de registrarlas?
 7. **Protocolo y Tratamiento de Ausencias:** ¿Qué consecuencia oficial tiene un competidor que no se presenta (nota 0.00 en la ronda, exclusión sin penalizar al promedio de la ronda o descalificación general)?
 8. **Cierre de Ronda y Política de Correcciones:** ¿Quién autoriza el cierre y publicación definitiva, y bajo qué acta de auditoría se admitiría una reapertura o corrección posterior?
+
+**Nota de estado (no es una decisión de negocio):** las ocho decisiones anteriores siguen abiertas.
+La *semántica de sistema* de la resolución de empate está aprobada y codificada (Step 3I,
+`3I-BR-02`; ver §2.7), pero eso no aprueba ninguna de las ocho reglas de competencia. La etapa
+siguiente (Step 3J) tiene un Discovery completo con veredicto **SCOPE UNDEFINED / READY WITH
+CONDITIONS** y su alcance **no está aprobado** (`HG-3J-01 = PENDING`); su registro de puertas
+humanas y sus hallazgos están en `docs/ROADMAP.md`. La decisión 8 conecta además con el diferido
+`DEFERRED-3I-08` (corrección administrativa posterior a la publicación), que sigue abierto.
 
 ---
 

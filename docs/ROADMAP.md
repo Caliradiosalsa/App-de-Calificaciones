@@ -232,7 +232,7 @@ Condiciones de la Discovery y su estado:
 
 ### Step 3J — Architecture Contract (diseño cerrado, implementación bloqueada)
 
-**STATUS:** ARCHITECTURE REMEDIATED — nueve bloqueos cerrados; pendiente re-auditoría y nuevo Gate · **Implementation:** BLOCKED
+**STATUS:** ARCHITECTURE REMEDIATION READY WITH CONDITIONS — nueve bloqueos cerrados; pendiente limpieza de skills externas y nuevo Gate · **Implementation:** BLOCKED
 **Contrato:** `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`
 **Alcance:** `DJ-01..DJ-16`, `DJ-17`, `DJ-26`, `DJ-27` — autoridad de resultado, finalidad,
 roster congelado, configuración congelada, firma material (Opción C), auditoría, exportación,

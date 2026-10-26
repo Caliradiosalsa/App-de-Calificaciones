@@ -1765,12 +1765,18 @@ PK `(round_id,version)`, índice parcial de `current`, `raw_json` autoridad.
 ## 25. STOP Condition
 
 ```text
-STEP 3J — ARCHITECTURE REMEDIATION READY
+STEP 3J — ARCHITECTURE REMEDIATION READY WITH CONDITIONS
 ```
 
 Los nueve bloqueos están resueltos en arquitectura. La implementación **sigue bloqueada**
 hasta repetir el Implementation Authorization Gate y obtener
 `STEP 3J — IMPLEMENTATION AUTHORIZED`.
+
+**Condición de proceso C-3J-PROC-01:** el árbol contiene directorios de skills no
+versionados (`.agents/`, `.claude/`, `.codex/`, `.gemini/`, `.opencode/`) creados por el
+entorno del agente, ajenos al proyecto. No se añadieron al commit ni se eliminaron. El
+operador debe retirarlos o ignorarlos antes del siguiente gate para que AC-3J-28 (árbol
+limpio) sea verificable. No afectan al contrato ni a `server_db.json`.
 
 No se autoriza código, tests, CI, UI, migración ni cutover en esta ejecución.
 

@@ -69,11 +69,14 @@ Estos requisitos representan acuerdos arquitectónicos confirmados del sistema, 
      bajo el ciclo moderno (sin snapshot y sin historial de publicaciones). Un registro anterior a
      Step 3I sin vínculo material autoriza únicamente si coincide exactamente con el empate
      vigente; si no, se invalida.
-   - **Riesgo residual declarado (no bloqueado):** la corrección administrativa posterior a la
-     publicación cambia el resultado sin guarda (`DEFERRED-3I-08`). Step 3I lo hace visible —estado
-     derivado y drift de clasificación—, no lo bloquea, porque bloquearlo es una decisión de
-     negocio no aprobada. Su alcance declarado es más estrecho que la exposición real (ver
-     `docs/ROADMAP.md`).
+   - **Riesgo residual y política ratificada (Step 3J):** la corrección administrativa posterior a
+     la publicación sigue sin guarda en el código vigente (`DEFERRED-3I-08`). Step 3I la hace
+     visible —estado derivado y drift de clasificación—. `HG-3J-02 = APPROVED` ratificó que 3J la
+     cierre por **supersesión controlada** (reapertura formal + nueva versión de resultado), y
+     amplió el diferido a `POST /api/scores/administrative-correction`, la ausencia oficial y
+     `POST /api/admin/restore`. La implementación de esa política está **pendiente**; hasta que se
+     ejecute, el comportamiento del código no cambia. Diseño en
+     `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md` §9.
 8. **Seguridad y Control de Acceso en el Servidor:**
    - Roles definidos: `superadmin`, `admin`, `judge`.
    - Autenticación segura en el servidor mediante cookies HttpOnly de sesión única (`danza_session`), sin exponer hashes ni tokens en respuestas JSON.
@@ -567,6 +570,11 @@ export interface AuditLogEntry {
 }
 ```
 
+> **Nota Step 3J (diseño, no implementado):** el `RoundResult` anterior es una vista histórica
+> dormida y **no** es la autoridad de resultado. El contrato 3J define un artefacto canónico
+> con el mismo nombre conceptual; en código se llamará `CanonicalRoundResult` para evitar la
+> colisión (ADR-3J-018). No se renombra en esta ejecución.
+
 ---
 
 ## 4. Diferencia entre Requisitos Confirmados y Decisiones por Organización
@@ -672,10 +680,13 @@ La implementación del motor de cálculo final, la validación del podio y la pu
 **Nota de estado (no es una decisión de negocio):** las ocho decisiones anteriores siguen abiertas.
 La *semántica de sistema* de la resolución de empate está aprobada y codificada (Step 3I,
 `3I-BR-02`; ver §2.7), pero eso no aprueba ninguna de las ocho reglas de competencia. La etapa
-siguiente (Step 3J) tiene un Discovery completo con veredicto **SCOPE UNDEFINED / READY WITH
-CONDITIONS** y su alcance **no está aprobado** (`HG-3J-01 = PENDING`); su registro de puertas
-humanas y sus hallazgos están en `docs/ROADMAP.md`. La decisión 8 conecta además con el diferido
-`DEFERRED-3I-08` (corrección administrativa posterior a la publicación), que sigue abierto.
+siguiente (Step 3J) tiene su alcance **aprobado** (`HG-3J-01 = APPROVED`) y su Architecture
+Contract redactado en `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`; la **implementación
+sigue bloqueada** hasta una autorización humana independiente. El contrato define autoridad de
+resultado (`RoundResult`), finalidad, roster y configuración congelados, frontera de información
+del juez y cierre de pruebas/CI. La decisión 8 conecta además con el diferido
+`DEFERRED-3I-08`, cuya ampliación y política de supersesión quedaron ratificadas en
+`HG-3J-02`; su implementación también está pendiente.
 
 ---
 

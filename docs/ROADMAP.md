@@ -84,7 +84,8 @@ en silencio) ·
 que la exposición real:** la lectura del código confirma la misma ausencia de guarda de ronda en
 `POST /api/scores/administrative-correction`, en la ruta de ausencia oficial
 (`POST /api/dancers/:id/official-absence`) y en `POST /api/admin/restore`, que no pasa por
-`reset_finality`. El diferido **sigue abierto**; su ampliación requiere `HG-3J-02` (PENDING).
+`reset_finality`. Su ampliación quedó **ratificada** en `HG-3J-02 = APPROVED` (política de
+supersesión controlada); la implementación de esa política sigue pendiente.
 
 **Riesgos residuales de 3I (no son diferidos con ID):** `score_corrected` sombreado por
 `qualification_changed` en el orden fijo del contrato (informe 3I §22.2) · desviación documentada de
@@ -93,20 +94,23 @@ ausencia oficial no ejercitada de punta a punta en la suite de 3I (§22.8).
 
 **Puerta humana:** el cierre Git de 3I **sí se realizó**, con autorización explícita del operador
 (externa al repositorio) y commit `87692645e59fc7c137e13904f8e527dbd43d04db` publicado en
-`origin/main`. Este bloque **no** autoriza el inicio de Step 3J, ni la implementación de ningún
-hallazgo, ni la creación de su Architecture Contract: el alcance de 3J sigue sin definirse
-(`HG-3J-01 = PENDING`). Ver el bloque de gobernanza de Step 3J más abajo.
+`origin/main`. La ejecución posterior de gobernanza documental dejó el baseline en
+`2c8fb20fc1958c2b62198673822d78f153460a4d`. El alcance de Step 3J fue ratificado después
+(`HG-3J-01 = APPROVED`) y su Architecture Contract ya existe; **la implementación sigue
+bloqueada** hasta una IMPLEMENTATION AUTHORIZATION GATE independiente.
 
-### Step 3J — Discovery de alcance (sin contrato, sin implementación)
+### Step 3J — Discovery de alcance (histórico, previo al contrato)
 
-**STATUS:** DISCOVERY COMPLETE · **Alcance:** SCOPE UNDEFINED · **Veredicto:** READY WITH CONDITIONS
+**STATUS:** DISCOVERY COMPLETE · **Alcance original:** SCOPE UNDEFINED · **Veredicto original:** READY WITH CONDITIONS
 **Provenance:** Discovery de Step 3J ejecutado en modo lectura sobre
 `87692645e59fc7c137e13904f8e527dbd43d04db` (`HEAD == origin/main`), con 8 subagentes de solo lectura,
 112 rutas enumeradas, 32 hallazgos consolidados y 7 huecos de seguridad confirmados. El informe
 completo **no está versionado** en el repositorio; este registro conserva su resultado operativo.
-**Puerta humana:** este bloque **NO AUTORIZA** la implementación de Step 3J, **NO** crea un
-Architecture Contract y **NO** convierte ningún hallazgo en requisito de implementación. La
-definición del alcance es la decisión humana `HG-3J-01` y sigue en `PENDING`.
+**Puerta humana:** el bloque siguiente es **histórico**. El alcance fue ratificado por
+`HG-3J-01 = APPROVED` y el contrato vigente es
+`docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`. Ningún hallazgo se considera implementado:
+el contrato solo autoriza diseño y la implementación requiere una autorización posterior.
+
 
 #### Hallazgos DJ-01…DJ-32 — identificados, no implementados
 
@@ -152,29 +156,28 @@ Los IDs quedan anclados aquí para que no se reutilicen. `P1`=bloqueante · `P2`
 
 | Gate | Decide | Estado |
 | :--- | :--- | :--- |
-| **HG-3J-01** | Definición del alcance de Step 3J | **PENDING** |
-| **HG-3J-02** | Política de corrección posterior a la publicación y ampliación de `DEFERRED-3I-08` | **PENDING** |
-| **HG-3J-03** | Roster oficial congelado en `openRound` | **PENDING** |
-| **HG-3J-04A** | Validadores: `scaleMin` y `minPenalty` aplicados | **PENDING** |
-| **HG-3J-04B** | Comportamiento de agregación (los métodos configurados siguen inertes) | **DEFERRED** — no activación; la documentación del método efectivo sigue PENDING |
-| **HG-3J-04C** | Frontera de información entre jueces | **PENDING** |
-| **HG-3J-05** | Artefacto de resultado canónico (`RoundResult`) | **PENDING** |
-| **HG-3J-06** | Estrictez de la frontera legacy | **PENDING** |
-| **HG-3J-07** | Universo y semántica de la firma material | **PENDING** — tres alternativas presentadas, ninguna elegida |
-| **HG-3J-08A** | Fundación de pruebas y CI (cierre de F-08 y F-10) | **PENDING** |
+| **HG-3J-01** | Definición del alcance de Step 3J | **APPROVED** |
+| **HG-3J-02** | Política de corrección posterior a la publicación y ampliación de `DEFERRED-3I-08` | **APPROVED** |
+| **HG-3J-03** | Roster oficial congelado en `openRound` | **APPROVED** |
+| **HG-3J-04A** | Validadores: `scaleMin` y `minPenalty` aplicados | **APPROVED** |
+| **HG-3J-04B** | Comportamiento de agregación (los métodos configurados siguen inertes) | **DEFERRED** — no activación |
+| **HG-3J-04C** | Frontera de información entre jueces | **APPROVED** |
+| **HG-3J-05** | Artefacto de resultado canónico (`RoundResult`) | **APPROVED** |
+| **HG-3J-06** | Estrictez de la frontera legacy | **APPROVED** |
+| **HG-3J-07** | Universo y semántica de la firma material | **APPROVED — OPCIÓN C** |
+| **HG-3J-08A** | Fundación de pruebas y CI (cierre de F-08 y F-10) | **APPROVED** |
 | **HG-3J-08B** | Cutover de producción a SQLite | **DEFERRED** |
 | **HG-3J-09** | UI del ciclo de vida de ronda | **DEFERRED** |
-| **HG-3J-10** | Reconciliación documental (única modificación autorizada en su ejecución) | **APROBADA** — alcance limitado a lo documental |
+| **HG-3J-10** | Reconciliación documental (única modificación autorizada en su ejecución) | **APROBADA** — cerrada en `2c8fb20` |
 
-Texto íntegro de cada puerta (enunciado, opciones y recomendación): reside en el prompt de la
-ejecución «PHASE 3 — STEP 3J — HUMAN GATES + DOCUMENTATION RECONCILIATION» y **no** está versionado en
-el repositorio. Este cuadro es el registro vigente y resumido.
+Texto íntegro del contrato y de cada decisión:
+`docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md` (§3, §7 y §23).
 
-**HG-3J-07 — las tres alternativas, sin elección:** **A** ampliar el universo de la firma al ranking
-completo · **B** mantener el universo cerrado actual y ratificarlo explícitamente · **C** ampliar la
-tabla de premiados proyectando el corte de cualificación resuelto por separado. Sin ratificar
-además: si `resultSignature` representa un *ordenamiento* o un *conjunto de puntajes*, y si
-`tiedScore` entra o no en la firma. Step 3I no se modifica.
+**HG-3J-07 — Opción C ratificada:** se mantiene el universo cerrado y la firma única de 3I; el
+modelo material del resultado se amplía en `RoundResult` (ranking completo, tabla premiada,
+corte y resolución explícitos). `tiedScore` queda fuera de la firma y la resolución se vincula por
+referencia, no se firma. Step 3I no se modifica.
+
 
 #### Registro de identificadores (prevención de colisiones)
 
@@ -193,30 +196,53 @@ con su prefijo de paso y, cuando hace falta, se conserva el alias original.
 Regla para los pasos siguientes: un hallazgo nuevo se registra con el prefijo de su paso
 (`3J-DJ-xx`, `3K-DK-xx`, …). **Ningún ID histórico se renumera.**
 
-#### Puerta de no-autorización
+#### Estado de autorización
 
-Este bloque **no** autoriza la implementación de Step 3J, **no** habilita ninguna ruta de código y
-**no** habilita CI, UI ni cutover de SQLite. Los `DJ-xx` son hallazgos **identificados, no
-implementados**: convertirlos en requisitos exige una Human Gate ratificada. Sin `HG-3J-01`
-ratificada no existe alcance aprobado; sin el resto de gates ratificadas no existe decisión que las
-ejecute. Condiciones que la Discovery dejó explícitas y que siguen abiertas:
+La Discovery **no** implementó ningún `DJ-xx`: siguen siendo hallazgos. `HG-3J-01..09` fueron
+ratificadas en la ejecución de arquitectura; el contrato resultante es
+`docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md` (estado `ARCHITECTURE ONLY`). La
+implementación **sigue bloqueada** hasta una IMPLEMENTATION AUTHORIZATION GATE independiente.
+Condiciones de la Discovery y su estado:
 
-1. `HG-3J-01` debe responderse antes de redactar cualquier Architecture Contract de 3J.
-2. `HG-3J-02` debe **ampliar** `DEFERRED-3I-08` antes de aplicarla: hoy nombra sólo
-   `PUT /api/scores/:id`, y la misma exposición existe en
-   `POST /api/scores/administrative-correction`, en la ruta de ausencia oficial y en
-   `POST /api/admin/restore`.
-3. `HG-3J-07` debe ratificar el universo y la semántica de la firma material de 3I.
-4. La regresión de 3I no está protegida en profundidad (DJ-17): revertir `8769264` deja la suite
-   verde. Cualquier trabajo de 3J que toque los mismos módulos necesita primero esa red.
-5. El Discovery de 3J no está versionado. Persistirlo como
-   `docs/PHASE 3 — STEP 3J — DISCOVERY REPORT.md` requiere una ejecución con autorización de
-   creación de archivos.
-6. `.github/agents/Dev.agent.md` es una copia casi literal de `AGENTS.md` y **no** se actualizó
-   con las invariantes de Step 3I. Queda fuera del alcance de esta reconciliación (archivo no
-   editable en esta ejecución) y debe sincronizarse en una ejecución autorizada.
+1. `HG-3J-01`: **RESUELTA** — alcance = `DJ-01..DJ-16`, `DJ-17`, `DJ-26`, `DJ-27`.
+2. `HG-3J-02`: **RESUELTA** — amplía `DEFERRED-3I-08` a `PUT /api/scores/:id`,
+   `POST /api/scores/administrative-correction`, ausencia oficial y `POST /api/admin/restore`;
+   la política es supersesión controlada con reapertura formal.
+3. `HG-3J-07`: **RESUELTA** — OPCIÓN C: firma única con universo 3I; el artefacto amplía el
+   ranking y mantiene corte/resolución explícitos.
+4. DJ-17: **DISEÑADA** en el contrato §17/§18; la red independiente se implementa antes de
+   tocar los módulos de resultado.
+5. El Discovery sigue sin versionarse; el contrato conserva su resultado operativo y no se
+   crea un `DISCOVERY REPORT` en esta ejecución.
+6. `.github/agents/Dev.agent.md` sigue desactualizado; `DEFERRED-3J-11` en el contrato.
 
-### Cierre formal de la etapa: Step 3F (Round Administration, Lifecycle & Qualification)
+**Contrato vigente:** `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`.
+**Implementación:** bloqueada. No se habilita código, CI, UI, migración ni cutover de SQLite.
+
+
+### Step 3J — Architecture Contract (diseño cerrado, implementación bloqueada)
+
+**STATUS:** ARCHITECTURE READY (auditoría independiente en tres rondas) · **Implementation:** BLOCKED
+**Contrato:** `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`
+**Alcance:** `DJ-01..DJ-16`, `DJ-17`, `DJ-26`, `DJ-27` — autoridad de resultado, finalidad,
+roster congelado, configuración congelada, firma material (Opción C), auditoría, exportación,
+redondeo, persistencia, recuperación, tests y CI, cierre documental.
+**Decisiones clave:** `RoundSnapshot` = configuración; `RoundResult` = resultado publicado
+inmutable y versionado; firma única con universo 3I; corrección post-publicación por
+reapertura y supersesión; roster y política de penalizaciones congelados; juez sin acceso a
+notas/votos/presencia ajenos; `roundResults` como clave superior opcional (27ª) sin cambio de
+`schemaVersion`; backfill explícito y no verificado por defecto.
+**Diferidos:** heats, ponderación/agregación dormida, multi-competencia, `penalty_judge`,
+analítica, cutover SQLite, UI mayor, validaciones no aprobadas, backfill automático.
+**STOP:** no se autoriza implementación, código, CI, UI ni migración hasta una autorización
+humana independiente.
+
+**Documentos 3I:** se conservan como registro histórico de la etapa cerrada. Sus referencias a
+`HG-3J-01/02 = PENDING` describen el momento en que se escribieron y quedan **superadas** por
+el registro de gates de este bloque y por el contrato 3J; no se reescriben (DJ-27 se cierra
+por nota de supersesión, no por reescritura del histórico).
+
+
 
 **STATUS:** READY / CLOSED
 **Implementation:** CLOSED

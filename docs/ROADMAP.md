@@ -152,7 +152,7 @@ Los IDs quedan anclados aquí para que no se reutilicen. `P1`=bloqueante · `P2`
 | DJ-31 | P4 | Recomputación O(participantes × notas) por ronda en cada sondeo de 2,5 s | identificado, no implementado |
 | DJ-32 | P4 | Implementaciones de autoridad muertas en producción cubiertas por pruebas verdes | identificado, no implementado |
 
-#### Registro de puertas humanas HG-3J-01…HG-3J-10
+#### Registro de puertas humanas HG-3J-01…HG-3J-11
 
 | Gate | Decide | Estado |
 | :--- | :--- | :--- |
@@ -169,6 +169,7 @@ Los IDs quedan anclados aquí para que no se reutilicen. `P1`=bloqueante · `P2`
 | **HG-3J-08B** | Cutover de producción a SQLite | **DEFERRED** |
 | **HG-3J-09** | UI del ciclo de vida de ronda | **DEFERRED** |
 | **HG-3J-10** | Reconciliación documental (única modificación autorizada en su ejecución) | **APROBADA** — cerrada en `2c8fb20` |
+| **HG-3J-11** | Corrección D3: empate en la frontera ⇒ avanzan todos; membresía sin resolución | **APPROVED** — instrucción externa del operador registrada en la remediación |
 
 Texto íntegro del contrato y de cada decisión:
 `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md` (§3, §7 y §23).
@@ -177,6 +178,15 @@ Texto íntegro del contrato y de cada decisión:
 modelo material del resultado se amplía en `RoundResult` (ranking completo, tabla premiada,
 corte y resolución explícitos). `tiedScore` queda fuera de la firma y la resolución se vincula por
 referencia, no se firma. Step 3I no se modifica.
+
+**HG-3J-11 — corrección D3:** la membresía de cualificación se calcula con el ranking
+matemático **sin** aplicar la resolución; un empate en la frontera hace avanzar a todos los
+empatados. El orden resuelto solo se usa para presentación. Es una corrección de la
+implementación de D3, no una regla nueva, y no reescribe cualificaciones ya congeladas.
+
+**Remediación 3J:** el contrato corrigió los nueve bloqueos del Implementation Authorization
+Gate (`BLK-3J-01/02/05/06/07/08/10/11/12`). La implementación **sigue bloqueada** hasta
+repetir el Gate. No se habilita código, CI, UI, migración ni cutover de SQLite.
 
 
 #### Registro de identificadores (prevención de colisiones)
@@ -222,7 +232,7 @@ Condiciones de la Discovery y su estado:
 
 ### Step 3J — Architecture Contract (diseño cerrado, implementación bloqueada)
 
-**STATUS:** ARCHITECTURE READY (auditoría independiente en tres rondas) · **Implementation:** BLOCKED
+**STATUS:** ARCHITECTURE REMEDIATED — nueve bloqueos cerrados; pendiente re-auditoría y nuevo Gate · **Implementation:** BLOCKED
 **Contrato:** `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`
 **Alcance:** `DJ-01..DJ-16`, `DJ-17`, `DJ-26`, `DJ-27` — autoridad de resultado, finalidad,
 roster congelado, configuración congelada, firma material (Opción C), auditoría, exportación,

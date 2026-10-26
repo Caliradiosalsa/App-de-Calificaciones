@@ -4,141 +4,113 @@
 
 | Campo | Valor |
 |---|---|
-| Estado | `ARCHITECTURE ONLY` — contrato redactado y auditado; **implementación NO autorizada** |
-| Baseline | `2c8fb20fc1958c2b62198673822d78f153460a4d` |
-| `origin/main` | `2c8fb20fc1958c2b62198673822d78f153460a4d` |
-| Rama | `main`, árbol de trabajo limpio al abrir, staging vacío |
-| `server_db.json` MD5 | `7ea3a9cd4e475ad9a17a9b0c6e80c4f0` (intacto; no es insumo ni producto de esta ejecución) |
-| Fuentes normativas | `AGENTS.md`, `README.md`, `docs/ROADMAP.md`, `docs/PROJECT_CONTEXT.md`, contrato e informe 3I |
-| Alcance de esta ejecución | Solo documentación: este contrato + actualización mínima de gobernanza documental |
-| Implementación | **BLOQUEADA** hasta una IMPLEMENTATION AUTHORIZATION GATE independiente |
-| Veredicto | ver §25 |
+| Estado | `ARCHITECTURE REMEDIATED` — bloqueos BLK-3J-01/02/05/06/07/08/10/11/12 resueltos; implementación **NO autorizada** |
+| Baseline de remediación | `b275429b885c8a6f988b37153bee259ea510c7c1` |
+| Baseline original del contrato | `2c8fb20fc1958c2b62198673822d78f153460a4d` |
+| Rama | `main`; esta ejecución solo modifica documentación |
+| `server_db.json` MD5 | `7ea3a9cd4e475ad9a17a9b0c6e80c4f0` (intacto; no es insumo ni producto) |
+| Autoridad | Este documento. La implementación exige un nuevo Implementation Authorization Gate |
+| Veredicto | `STEP 3J — ARCHITECTURE REMEDIATION READY` (sujeto a re-auditoría final) |
 
 ---
 
-## 0. Modo de ejecución y decisiones de alcance
+## 0. Modo de ejecución y decisiones
 
-Esta ejecución **no implementa** nada. No se modifica `server.ts`, `src/`, `test/`,
-`package.json`, `package-lock.json`, `bun.lock`, `.github/workflows/`, `server_db.json`, ni se
-ejecuta migración alguna. El contrato puede describir archivos, interfaces, invariantes,
-pruebas y migraciones futuras; **no** las materializa.
+Esta ejecución **corrige el contrato**, no implementa. No se modifica `server.ts`, `src/`,
+`test/`, `package.json`, lockfiles, workflows, UI, persistencia ni `server_db.json`.
 
-`Architecture Contract ≠ Implementation Plan ejecutable.` El orden de trabajo futuro se
-define en §17 y §19, pero cada workstream exige autorización humana independiente.
+Los nueve bloqueos del Implementation Authorization Report son tratados como **bloqueos
+reales** y quedan resueltos en este documento:
 
-### 0.1 Decisiones de alcance derivadas (no son Human Gates)
+```text
+BLK-3J-01  membresía de cualificación / corte
+BLK-3J-02  ciclo de vida de RoundResult
+BLK-3J-05  matriz exhaustiva de mutaciones y rutas
+BLK-3J-06  JudgeStateDTO
+BLK-3J-07  auditoría de las nueve mutaciones
+BLK-3J-08  matriz ruta → código / scope
+BLK-3J-10  persistencia de roundResults
+BLK-3J-11  autoridad única de roundType
+BLK-3J-12  ámbito y postcondición de officialAbsence
+```
 
-Estas decisiones resuelven ambigüedades necesarias para poder diseñar. **No** crean reglas de
-negocio nuevas y **no** reinterpretan ningún `HG-3J-*`.
+### 0.1 Decisiones de remediación
 
-| ID | Decisión derivada | Base |
+| ID | Decisión | Base |
 |---|---|---|
-| `D-3J-01` | El alcance implementable es exactamente `DJ-01..DJ-16`, `DJ-17`, `DJ-26` y `DJ-27`. El resto del registro `DJ-xx` queda fuera y no se convierte en requisito. | `HG-3J-01` |
-| `D-3J-02` | `RoundSnapshot` es autoridad de **configuración congelada**; `RoundResult` es autoridad del **resultado publicado**. Ninguno recalcula al otro. | `HG-3J-03`, `HG-3J-05` |
-| `D-3J-03` | Una corrección material posterior a la publicación **no muta** el resultado publicado: exige reapertura formal y produce una nueva versión de resultado con historial. | `HG-3J-02` |
-| `D-3J-04` | El roster oficial y la configuración relevante para el resultado se congelan en el snapshot al abrir la ronda. | `HG-3J-03` |
-| `D-3J-05` | `scaleMin` se aplica en servidor; `minPenalty` se toma del snapshot de penalizaciones; ninguno usa fallback duro que altere la regla congelada. | `HG-3J-04A` |
-| `D-3J-06` | Los métodos de agregación configurados (`criteriaAggregation`, `judgePanelAggregation`) permanecen inertes. Solo se documenta el método efectivo. | `HG-3J-04B = DEFERRED` |
-| `D-3J-07` | Un juez no recibe notas individuales, votos ni presencia de otros jueces durante el proceso normal de scoring. | `HG-3J-04C` |
-| `D-3J-08` | `RoundResult` es un artefacto conceptual aprobado; su persistencia se define aquí, pero no se crea. | `HG-3J-05` |
-| `D-3J-09` | `resolveEffectiveRoundType()` es la única función conceptual de tipo efectivo; un tipo no determinable falla cerrado en las rutas nuevas. | `HG-3J-06` |
-| `D-3J-10` | Se adopta `HG-3J-07 = OPCIÓN C`: el modelo material del resultado se amplía en el artefacto, la proyección firmada conserva el universo cerrado de 3I y el corte/resolución se representan explícitamente. | `HG-3J-07` |
-| `D-3J-11` | F-08 y F-10 se cierran y se diseña CI oficial; no se implementa CI en esta ejecución. | `HG-3J-08A` |
-| `D-3J-12` | SQLite no se convierte en fuente de verdad de producción; el artefacto debe convivir con el adaptador sin cutover. | `HG-3J-08B = DEFERRED` |
+| `D-3J-10` | Opción C: artefacto ampliado; firma única con universo 3I | `HG-3J-07` |
+| `D-3J-13` | La membresía de cualificación se deriva del **ranking matemático no resuelto**; el orden resuelto es solo presentación. Esta es una corrección de la implementación de D3 (3F), no una regla nueva. | `HG-3J-11` |
+| `D-3J-14` | `roundResults[roundId]` = `{ current: RoundResult|null, lastPublishedResultId: string, history: RoundResult[] }`. `active` no existe. | BLK-02 |
+| `D-3J-15` | `RoundResult.status` describe la línea de publicaciones (`published`/`superseded`); la vigencia es `round.status === 'published' && current?.status === 'published' && current.verified === true`. | BLK-02 |
+| `D-3J-16` | El tipo firmado es `S = round.type ?? modality.roundType ?? null`; `resolveEffectiveRoundType` solo gobierna autorizaciones. | BLK-11 |
+| `D-3J-17` | `officialAbsence` es un ledger con ámbito `edition`/`round`; el resultado lee solo el `officialRoster` congelado. | BLK-12 |
+| `D-3J-18` | `GET /api/state` para juez devuelve un `JudgeStateDTO` cerrado, con agregados derivados; no es un estado filtrado. | BLK-06 |
+| `D-3J-19` | `roundResults` es la clave 27 opcional, con tabla `round_results` obligatoria; `schemaVersion` de aplicación sigue en 3 y la versión física SQLite sube a 3. | BLK-10 |
+| `D-3J-20` | Todo conflicto de las rutas afectadas lleva `{code, conflict.scope}`; se prohíbe el fallback sin código. | BLK-08 |
 
-### 0.2 Regla de precedencia documental
+### 0.2 Precedencia
 
-Si este contrato contradice una decisión ratificada de 3I, gana 3I y este contrato se corrige.
-Si contradice `AGENTS.md`, gana `AGENTS.md` y se detiene la ejecución. Las únicas excepciones
-son las que `HG-3J-02` amplía de forma expresa: la política de corrección posterior a la
-publicación y el alcance de `DEFERRED-3I-08`.
+Si este contrato contradice una decisión ratificada de 3I, gana 3I. Si contradice `AGENTS.md`,
+gana `AGENTS.md` y se detiene la ejecución. `HG-3J-02` y `HG-3J-11` son las únicas
+ampliaciones aprobadas.
 
 ---
 
 ## 1. Baseline
 
 ```text
-HEAD        2c8fb20fc1958c2b62198673822d78f153460a4d
-origin/main 2c8fb20fc1958c2b62198673822d78f153460a4d
-branch      main
-staging     EMPTY
-worktree    CLEAN
-server_db.json  7ea3a9cd4e475ad9a17a9b0c6e80c4f0  (gitignored, no tracked)
+HEAD         b275429b885c8a6f988b37153bee259ea510c7c1
+origin/main  b275429b885c8a6f988b37153bee259ea510c7c1
+branch       main
+staging      vacío
+worktree     limpio al abrir
+server_db.json  7ea3a9cd4e475ad9a17a9b0c6e80c4f0  (gitignored, no trackeado)
 ```
 
-Verificado al abrir esta ejecución con `git rev-parse HEAD`, `git rev-parse origin/main`,
-`git branch --show-current`, `git status --short`, `git diff`, `git diff --cached`,
-`md5sum server_db.json` y `git ls-files server_db.json`.
-
-El commit base `2c8fb20` es la reconciliación documental de gobernanza (`HG-3J-10`). No se
-repite esa reconciliación salvo la actualización mínima exigida por la ratificación de gates
-(§3 y §24).
-
-Steps cerrados y verificados: 3A–3D, 3E (52/52), 3F (180), 3G, 3H, 3I. La suite vigente al
-cierre 3I se documenta en su informe (§41), no en este contrato. **No se asume ningún total
-histórico como criterio de aceptación**; el criterio es la corrida real en la ejecución futura.
+El commit `b275429` contiene el contrato 3J previo y el Implementation Authorization Report.
+Esta ejecución produce un contrato corregido; la implementación seguirá bloqueada.
 
 ---
 
 ## 2. Scope
 
-### 2.1 Alcance principal
+### 2.1 Alcance
 
-**Result Authority, Finality and Audit Closure**, compuesto por:
+Result Authority, Finality and Audit Closure:
 
-- resultado canónico (`RoundResult`) y autoridad de resultado;
-- finalidad posterior a la publicación y correcciones materiales;
-- roster oficial congelado;
-- configuración congelada relevante al resultado;
-- validez de la resolución de empate (extensión, no reapertura de 3I);
-- integridad de auditoría;
-- exportaciones autoverificables;
-- autoridad de redondeo;
-- integridad de persistencia y recuperación;
-- cierre de pruebas/CI;
-- cierre documental y de gobernanza.
+- `RoundResult` como artefacto canónico y su ciclo de vida;
+- finalidad posterior a la publicación, reapertura y supersesión;
+- roster oficial y ausencia oficial con ámbito;
+- configuración congelada;
+- firma material (Opción C) y `roundType` reconstruible;
+- auditoría de las nueve mutaciones silenciosas;
+- exportación verificable;
+- autoridad de redondeo y validación server-side;
+- persistencia de `roundResults` (JSON y SQLite);
+- frontera de información del juez;
+- pruebas, CI y cierre documental.
 
-### 2.2 Mapa de hallazgos
+### 2.2 Mapa de bloqueos
 
-| ID | Título | Tratamiento en 3J |
-|---|---|---|
-| DJ-01 | No hay artefacto de resultado canónico | **IN SCOPE** — §6 |
-| DJ-02 | Corrección post-publicación reescribe el resultado | **IN SCOPE** — §9 |
-| DJ-03 | Ausencia oficial modificable en ronda publicada | **IN SCOPE** — §9/§10 |
-| DJ-04 | `POST /api/dancers` reemplaza sin guarda ni auditoría | **IN SCOPE** — §9/§10 |
-| DJ-05 | Rúbrica resuelta desde la ronda equivocada | **IN SCOPE** — §11/§12 |
-| DJ-06 | Juez recibe notas/votos/presencia de otros | **IN SCOPE** — §16 |
-| DJ-07 | 9 mutaciones que deciden resultado sin auditoría | **IN SCOPE** — §16.4 |
-| DJ-08 | Acta exportada no autoverificable / incluye no publicadas | **IN SCOPE** — §15 |
-| DJ-09 | `POST /api/admin/restore` evita `reset_finality` | **IN SCOPE** — §9 |
-| DJ-10 | Catálogo de penalizaciones, mínimo y agregación no congelados | **IN SCOPE** — §11 (agregación inerte) |
-| DJ-11 | Redondeo distinto cliente/servidor | **IN SCOPE** — §12 |
-| DJ-12 | Ámbito de premios vivo en dos superficies | **IN SCOPE** — §11 |
-| DJ-13 | `migrateState` coacciona colecciones malformadas | **IN SCOPE** — §14 |
-| DJ-14 | Fallo de persistencia como 400 y fuga de ruta | **IN SCOPE** — §14 |
-| DJ-15 | Sin ruta operativa de recuperación; restore falso positivo | **IN SCOPE** — §14 |
-| DJ-16 | Respuestas de conflicto sin código legible | **IN SCOPE** — §15 |
-| DJ-17 | Regresión 3I protegida por un solo archivo | **IN SCOPE** — §17 |
-| DJ-26 | F-08, F-10 y ausencia de CI | **IN SCOPE** — §17/§18 |
-| DJ-27 | Documentos de etapas cerradas se contradicen | **IN SCOPE** — se actualizan ROADMAP/PROJECT_CONTEXT y se marca 3I como histórico; no se reescriben decisiones de 3I |
-| DJ-18..DJ-25, DJ-28..DJ-32 | UI, validaciones no aprobadas, rendimiento, higiene | **OUT OF SCOPE** — §22 |
+| Bloqueo | Resuelto en |
+|---|---|
+| BLK-3J-01 | §6.1, §6.3, §7.2, §8.2, ADR-3J-021 |
+| BLK-3J-02 | §6.1, §6.6, §9.5, §15.2, ADR-3J-022 |
+| BLK-3J-05 | §9.1, §15.1 |
+| BLK-3J-06 | §16.2 |
+| BLK-3J-07 | §16.4 |
+| BLK-3J-08 | §15.4 |
+| BLK-3J-10 | §14, §19 |
+| BLK-3J-11 | §6.1, §13, ADR-3J-023 |
+| BLK-3J-12 | §10, ADR-3J-020 |
 
 ### 2.3 Non-scope
 
-No se implementa en 3J:
-
-- heats, flights o tandas;
-- scoring ponderado o activación de algoritmos de agregación dormidos;
-- multi-competencia;
-- `penalty_judge`;
-- analítica;
-- cutover de producción a SQLite;
-- rediseño mayor de UI;
-- nuevas reglas de competencia, desempate o clasificación;
-- nuevas rutas de recálculo manual.
-
-La adaptación mínima del cliente para consumir el agregado del servidor y dejar de mostrar
-notas ajenas forma parte de `HG-3J-04C`; **no** es un rediseño de UI ni reabre `HG-3J-09`.
+No se implementa ni se autoriza: heats/flights/tandas, scoring ponderado, multi-competencia,
+`penalty_judge`, analítica, cutover SQLite de producción, rediseño mayor de UI, activación de
+agregación dormida, nuevas reglas de competencia, desempate o clasificación. La corrección
+D3 (`HG-3J-11`) no es una regla nueva: restaura la regla D3 ya documentada y no reescribe
+historia.
 
 ---
 
@@ -146,427 +118,345 @@ notas ajenas forma parte de `HG-3J-04C`; **no** es un rediseño de UI ni reabre 
 
 | Gate | Decisión | Estado |
 |---|---|---|
-| **HG-3J-01** | Definición del alcance de Step 3J | **APPROVED** |
-| **HG-3J-02** | Política de corrección posterior a la publicación y ampliación de `DEFERRED-3I-08` | **APPROVED** |
-| **HG-3J-03** | Roster oficial congelado en `openRound` | **APPROVED** |
-| **HG-3J-04A** | Validadores: `scaleMin` y `minPenalty` aplicados | **APPROVED** |
-| **HG-3J-04B** | Agregación configurada permanece inerte | **DEFERRED** |
-| **HG-3J-04C** | Frontera de información entre jueces | **APPROVED** |
-| **HG-3J-05** | Artefacto de resultado canónico (`RoundResult`) | **APPROVED** |
-| **HG-3J-06** | Estrictez de la frontera legacy | **APPROVED** |
-| **HG-3J-07** | Universo y semántica de la firma material | **APPROVED — OPCIÓN C** |
-| **HG-3J-08A** | Fundación de pruebas y CI (F-08 y F-10) | **APPROVED** |
-| **HG-3J-08B** | Cutover de producción a SQLite | **DEFERRED** |
-| **HG-3J-09** | UI del ciclo de vida de ronda | **DEFERRED** |
-| **HG-3J-10** | Reconciliación documental | **APPROVED (ya ejecutada en `2c8fb20`)** |
+| HG-3J-01 | Alcance de Step 3J | **APPROVED** |
+| HG-3J-02 | Corrección post-publicación y ampliación de `DEFERRED-3I-08` | **APPROVED** |
+| HG-3J-03 | Roster oficial congelado | **APPROVED** |
+| HG-3J-04A | `scaleMin` / `minPenalty` server-side | **APPROVED** |
+| HG-3J-04B | Agregación dormida inerte | **DEFERRED** |
+| HG-3J-04C | Frontera de información del juez | **APPROVED** |
+| HG-3J-05 | Artefacto canónico `RoundResult` | **APPROVED** |
+| HG-3J-06 | Estrictez legacy | **APPROVED** |
+| HG-3J-07 | Firma material — Opción C | **APPROVED** |
+| HG-3J-08A | F-08 / F-10 / CI | **APPROVED** |
+| HG-3J-08B | Cutover SQLite | **DEFERRED** |
+| HG-3J-09 | UI del ciclo de vida | **DEFERRED** |
+| HG-3J-10 | Reconciliación documental | **APPROVED / CLOSED** |
+| **HG-3J-11** | **Corrección D3: empate en la frontera ⇒ avanzan todos; la membresía se calcula sin resolución** | **APPROVED (ratificado en la remediación)** |
 
-Interpretación cerrada de `HG-3J-07`:
+`HG-3J-11` no crea una regla nueva: restaura la regla D3 documentada en 3F
+(`all_tied_qualify`) que la implementación aplicaba sobre el ranking resuelto. La corrección
+cambia resultados futuros en empates de frontera; no reescribe cualificaciones ya congeladas.
 
-> Se mantiene la semántica material cerrada de Step 3I. El **modelo material del resultado**
-> se amplía para que la tabla de ranking represente suficientemente el resultado completo.
-> La **proyección de corte de cualificación y la resolución** se mantienen explícitas. La
-> firma sigue siendo única, determinista y con el mismo universo de 3I. No se sustituye por
-> A ni por B.
+**Ratificación:** `HG-3J-11` queda aprobada por la autorización humana de esta ejecución de
+remediación (instrucción externa del operador), no por autodeclaración del contrato. La
+reconciliación con 3F §8 es explícita: la deliberación humana decide el **orden** dentro del
+empate; no decide la **membresía** de avance, que D3 fija como “todos los empatados en la
+frontera avanzan”.
 
 ---
 
 ## 4. Authority Model
 
-### 4.1 Cadena de autoridad
+### 4.1 Cadena
 
 ```text
-ScoreSubmission (hecho del juez, revision propia)
-        ↓
-resultado matemático (calculateRoundResults, sin resolución aplicada)
-        ↓
-resolución de empate (decisión humana, ligada por firma)
-        ↓
-cualificación (derivada del resultado y de la regla congelada)
-        ↓
-RoundResult (artefacto canónico del resultado publicado)
-        ↓
-publicación (transición de estado + historial)
+ScoreSubmission
+  → resultado matemático (sin resolución)
+  → resolución de empate (solo ordena)
+  → cualificación (membresía matemática + orden resuelto)
+  → RoundResult
+  → publicación
 ```
 
 ### 4.2 Autoridad por estado
 
-| Estado de la ronda | Autoridad del resultado | `RoundResult` | Superficies |
+| Estado de ronda | Resultado oficial | `current` | Lectura |
 |---|---|---|---|
-| `draft` / `ready` | No hay resultado oficial | No existe | Previsualización de configuración, sin acta |
-| `open` / `scoring` | Derivación viva **provisional** | No existe | Captura; no se presenta como oficial |
-| `deliberating` | Derivación viva provisional + resolución en curso | No existe | Deliberación |
-| `closed` | Derivación viva, aún no oficial | No existe | Cierre; puede auditarse |
-| `published` | **`RoundResult` congelado** | **Autoridad** | Lectura, acta, exportación, podio |
-| `reopened`/`scoring` tras reapertura | El resultado anterior es histórico | El anterior pasa a histórico | Nueva captura |
-| Re-publicación | Nuevo `RoundResult` (vN+1) | **Autoridad** | El anterior queda en historial |
+| `draft`/`ready`/`open`/`scoring` | ninguno | `null` | sin resultado |
+| `deliberating`/`closed` | ninguno | `null` | previsualización provisional |
+| `published` con artefacto `verified:true` | `RoundResult` vN | vN | `GET /result` 200 |
+| `published` con artefacto `verified:false` | ninguno (backfill no autoritativo) | vN | `GET /result` 404 `legacy:true` |
+| `published` sin artefacto | ninguno (legacy) | `null` | `GET /result` 404 `legacy:true` |
+| `scoring` tras reapertura | ninguno | `null` | `GET /result` 404 con historial solo admin |
+| Re-publicación | `RoundResult` vN+1 | vN+1 | 200 |
 
-Reglas:
-
-1. **Una sola autoridad por estado.** Con la ronda `published`, ninguna superficie oficial
-   (`podio`, acta, exportación, clasificación, resultado servido) puede recalcular desde
-   `scores` vivos. Si el artefacto falta, la superficie muestra `result_not_available` y **no**
-   inventa un resultado.
-2. **La derivación viva no es autoridad publicada.** Puede mostrarse solo mientras la ronda no
-   está publicada, etiquetada como provisional.
-3. **La firma no es un contador de concurrencia.** No sustituye `Round.version` ni
-   `expectedVersion` (ADR-3I-009 se conserva).
-4. **`RoundSnapshot` manda en configuración; `RoundResult` manda en resultado.** El resultado
-   nunca lee configuración viva para presentar una ronda publicada.
-
-### 4.3 Invariante de reproducibilidad
-
-Para toda ronda publicada debe cumplirse:
+### 4.3 Predicados únicos
 
 ```text
-firma recalculada desde roundId + snapshotRef + roundType + lastAwardedRank
-                     + awarded + debateTieGroups + qualificationCut
-  == RoundResult.materialSignature
+isResultFinal(round)                 = round.status === 'published'
+isResultAuthoritative(round, container)
+  = round.status === 'published'
+    && container?.current?.status === 'published'
+    && container.current.verified === true
+isResultAvailable(round, container)
+  = isResultAuthoritative(round, container)
 ```
 
-`lastAwardedRank` es un campo firmado y debe estar en el artefacto. La comprobación se hace
-contra las entradas firmadas, **nunca** contra `scores` vivos. Una divergencia se reporta como
-`result_integrity_violation` y bloquea la exportación, no se corrige en silencio.
+- `isResultFinal` gobierna **todas** las guardas de mutación; no depende de la existencia del
+  artefacto. Una ronda `published` sin artefacto sigue siendo final.
+- `isResultAuthoritative` gobierna **lectura oficial** (podio, acta, export, `GET /result`).
+- `round.publishedAt` no es predicado: no se limpia al reabrir.
+- No existe `round.status = 'reopened'`; la reapertura devuelve `scoring`.
 
 ---
 
-## 5. RoundSnapshot — qué congela y qué no
+## 5. RoundSnapshot
 
-### 5.1 Congela (autoridad de configuración)
+### 5.1 Congela
 
-| Componente | Campo | Estado actual | 3J |
-|---|---|---|---|
-| Identidad de ronda | `roundId`, `capturedAt` | Congelado | Sin cambio |
-| Reglamento | `rulesetVersionId`, `rulesetVersionName` | Congelado | Sin cambio |
-| Escala | `scoringScale` (`minScore`, `maxScore`, `precisionDecimals`, `stepIncrements`) | Congelado | **Autoridad server-side** (§12) |
-| Rúbrica | `rubric` (+ `rubricSource`) | Congelado | Sin cambio; resolución por ronda (§11) |
-| Criterios de rúbrica | `rubric.criteria` | Congelado | Sin cambio |
-| Panel | `judgePanel` (miembros + quórum) | Congelado | Sin cambio |
-| Catálogo de penalizaciones | `penaltyDefinitions` | Congelado | **Completar** con deducción mínima/máxima y autorización |
-| Política de penalización | — | **No congelada** | **Nuevo** `penaltyPolicy` (signo, método, `minPenalty`, `maxPenalty`, autorización) |
-| Cupos de clasificación | `qualifyingSlots` | Congelado | Sin cambio |
-| Regla de corte | `qualificationRule` | Congelado | Sin cambio |
-| Ámbito de premios | `additionalMedalists` | Congelado | Sin cambio; helper único (§11) |
-| Tipo de ronda | `roundType` | Congelado (opcional) | **Obligatorio para rutas nuevas**; resolver (§13) |
-| Nombre de ronda | `roundName` | Congelado (opcional) | Sin cambio |
+| Componente | Campo |
+|---|---|
+| Identidad | `roundId`, `capturedAt` |
+| Reglamento | `rulesetVersionId`, `rulesetVersionName` |
+| Escala | `scoringScale` |
+| Rúbrica | `rubric`, `rubricSource`, `rubric.criteria` |
+| Panel | `judgePanel` (miembros + quórum + designaciones) |
+| Catálogo de penalizaciones | `penaltyDefinitions` |
+| Política de penalización | `penaltyPolicy` (`minPenalty`, `maxPenalty`, signo, método, autorización) |
+| Cupos | `qualifyingSlots` |
+| Regla de corte | `qualificationRule` |
+| Ámbito de premios | `additionalMedalists` |
+| Tipo de ronda | `roundType` = copia de `round.type` (puede faltar en legacy) |
+| Roster oficial | `officialRoster` |
+| Método de agregación efectivo | `aggregation` (descriptor) |
 
-### 5.2 Congela en 3J (nuevo)
-
-- **Roster oficial congelado** (`officialRoster`): identidad y participación usadas para el
-  resultado (§10).
-- **Política de penalización congelada** (`penaltyPolicy`): `signConvention`,
-  `deductionMethod`, `minPenalty`, `maxPenalty`, `authorizationPolicy`.
-- **Método efectivo de agregación** (`aggregation`): descriptor explícito de lo que el motor
-  aplica realmente. Los métodos alternativos no se activan (`HG-3J-04B`).
-- **Instantánea de catálogo de penalizaciones aplicable**: solo definiciones vigentes en el
-  momento de la apertura; una definición ausente no se sustituye por un valor por defecto.
-
-### 5.3 NO congela
-
-- notas individuales ni sus `revision`;
-- votos de podio, mensajes de debate, presencia de jueces;
-- timestamps de auditoría;
-- `Round.version`;
-- configuración viva posterior a la apertura;
-- resultados: el resultado pertenece a `RoundResult`, no al snapshot.
-
-### 5.4 Regla de lectura
-
-El snapshot de una ronda se resuelve **exclusivamente** por:
+`officialRoster`:
 
 ```text
-round.snapshot ?? state.roundSnapshots[round.id]
+OfficialRosterEntry {
+  participantId, name, bibNumber?, categoryId, modalityId,
+  officialAbsence: {
+    confirmed, reason?, confirmedAt?, confirmedByUserId?, confirmedByUserName?,
+    source: 'declaration' | 'legacy_did_not_show',
+    scope?: 'edition' | 'round',
+    declarationId?, revision?
+  } | null
+}
 ```
 
-Nunca por otra ronda, otra modalidad ni «la primera ronda de la modalidad». Una ronda sin
-snapshot no puede presentar configuración congelada; se declara `snapshot_absent` y no se
-usa para resultados oficiales (§13).
+- `officialRoster` **ausente** = snapshot pre-3J: fallback legacy a `state.dancers`.
+- `officialRoster: []` = roster congelado vacío; no activa fallback.
+- `rosterRef` se deriva, no se persiste:
+  `${roundId}@${capturedAt}#roster`.
+
+### 5.2 No congela
+
+Notas, `revision`, votos, mensajes, presencia, `Round.version`, timestamps de auditoría,
+configuración viva posterior, `RoundResult`. La ausencia de juez (`didNotShow`) se congela al
+publicar en el artefacto, no en el snapshot.
+
+### 5.3 Lectura
+
+El snapshot se resuelve solo por `round.snapshot ?? state.roundSnapshots[round.id]`; nunca por
+otra ronda ni por «la primera de la modalidad».
 
 ---
 
-## 6. RoundResult — artefacto canónico
+## 6. RoundResult
 
-### 6.0 Nombre del tipo en código
+### 6.0 Nombre de tipo
 
-`RoundResult` es el nombre **conceptual** ratificado por `HG-3J-05`. Ya existe un tipo
-dormido con ese mismo nombre (`src/types/domain.ts`, marcado `@deprecated` en Step 3G) que
-describe una vista antigua y **no** es autoridad. Para evitar una colisión de tipos, la
-implementación futura debe:
+`RoundResult` es el nombre conceptual. En código se llamará `CanonicalRoundResult` para evitar
+la colisión con el tipo dormido `RoundResult` de `src/types/domain.ts`.
 
-- nombrar el tipo nuevo `CanonicalRoundResult` (o `PublishedRoundResult`), y
-- renombrar el tipo dormido a `LegacyRoundResultView` o eliminarlo en una fase autorizada.
-
-El contrato sigue usando «`RoundResult`» como nombre conceptual. La implementación no puede
-declarar dos interfaces con el mismo nombre.
-
-### 6.1 Definición
-
-`RoundResult` es la autoridad final congelada del resultado de una ronda publicada. Se crea
-**solo** en la transición a `published` y no se muta nunca. Una corrección material produce
-una nueva versión y la anterior pasa a histórico (§9).
+### 6.1 Contenedor
 
 ```text
-RoundResult {
-  resultId: string                 // estable, p. ej. `${roundId}@v${version}`
+roundResults?: Record<roundId, {
+  current: CanonicalRoundResult | null,
+  lastPublishedResultId: string,
+  history: CanonicalRoundResult[]   // no-current, más viejo → más nuevo
+}>
+```
+
+- `active` **no existe** en el contenedor.
+- Clave ausente = nunca hubo artefacto.
+- Contenedor existente ⇒ al menos un artefacto (`history.length + (current?1:0) >= 1`).
+- `lastPublishedResultId` apunta al último artefacto publicado (vivo o histórico).
+- `current !== null ⇒ current.status === 'published'` y `lastPublishedResultId === current.resultId`.
+- `current === null ⇒ history` contiene un `published` de versión máxima.
+- `history` contiene todos los artefactos que no ocupan `current`. Los anteriores al último
+  están `superseded`; tras una reapertura, el último publicado puede seguir `published` en
+  `history` hasta que vN+1 lo superseda.
+
+### 6.2 Artefacto
+
+```text
+CanonicalRoundResult {
+  resultId: string                 // `${roundId}@v${version}`
   roundId: string
-  version: number                  // 1..n, monótona por ronda
+  version: number                  // 1..N contigua por ronda
   status: 'published' | 'superseded'
-  publishedAt: string              // ISO 8601, fuera de la firma
+
+  publishedAt: string
   publishedByUserId: string
-  publicationId: string            // identidad de la publicación
-  supersedesResultId?: string
+  publicationId: string            // `${roundId}#pub-v${version}`
+  supersedesResultId?: string      // vN-1; ausente en v1
+  supersededByResultId?: string    // vN+1; ausente si published
 
-  snapshotRef: string | null       // `${roundId}@${capturedAt}`
+  snapshotRef: string | null
   snapshotCapturedAt: string | null
-  roundType: RoundType | null      // campo FIRMADO (raw `round.type`, compatibilidad 3I)
-  roundTypeEffective: RoundType | null  // tipo efectivo del resolver, NO firmado
-  roundTypeSource: 'round' | 'legacy_modality' | 'snapshot' | 'none'
-  roundTypeUnambiguous: boolean     // NO firmado; false = tipo no determinable
-  rosterRef: string | null         // `${roundId}@${capturedAt}#roster`
+  roundType: RoundType | null      // FIRMADO: S nativo o tipo histórico del binding en backfill
+  roundTypeEffective: RoundType | null   // valor firmado o null; nunca otro valor
+  roundTypeSource: 'round' | 'modality' | 'binding' | 'none'
+  roundTypeUnambiguous: boolean    // roundType !== null && E.unambiguous && E.type === roundType
 
-  lastAwardedRank: number          // campo FIRMADO (3I)
-  debateTieGroups: MaterialTieGroup[]   // grupos firmados (membresía + puestos + scope)
-  ranking: RankingEntry[]          // resultado COMPLETO oficial
-  awarded: AwardedEntry[]          // conjunto premiado FIRMADO, sin ausentes
+  lastAwardedRank: number          // FIRMADO
+  debateTieGroups: MaterialTieGroup[]  // FIRMADO
+  ranking: RankingEntry[]          // resultado completo, orden resuelto
+  awarded: AwardedEntry[]          // FIRMADO, sin ausentes, matemático
   qualification: QualificationRecord
   qualificationCut: MaterialQualificationCut
   tieResolution?: RoundResultTieRef
 
-  materialSignature: string        // firma de §7 (única)
-  signatureVersion: '3I.1'         // metadato FUERA de la cadena firmada
+  materialSignature: string
+  signatureVersion: '3I.1'
   integrity: { contentHash: string }
 
   provenance: 'native' | 'legacy_backfill'
-  verified: boolean                // false en backfill/reconstrucción
+  verified: boolean
 }
 ```
 
-El historial **no** vive dentro del artefacto: vive una sola vez en el contenedor
-`roundResults[roundId] = { current, history }` (§14.1). Un `RoundResult` no contiene
-`history` propio.
+### 6.3 Cualificación: una sola membresía
 
-`qualification` es el registro congelado de 3F (con `assignments[].rank` del ranking
-**resuelto**); `qualificationCut` es la proyección material **no resuelta** que se firma. La
-membresía de clasificados es invariante por `cut_line_tie_expansion`; los `rank` pueden
-diferir en un empate resuelto en la frontera y son presentación, no identidad material. Una
-prueba debe fijar esa diferencia y no tratarla como divergencia.
-
-### 6.2 `RankingEntry`
+`QualificationRecord` gana:
 
 ```text
-RankingEntry {
-  participantId: string
-  participantName: string           // copia del roster congelado
-  rank: number | null               // orden oficial; empate = mismo rank; null si no puntuó
-  tied: boolean
-  didNotShow: boolean
-  finalNetScore: number | null      // valor de presentación, NO firmado
-  judgeCount: number
-  isPodium: boolean
-  isRecognition: boolean
-  isQualified: boolean
-  source: 'score' | 'absence' | 'roster'
-}
+qualifiedParticipantIds: string[]     // AUTORIDAD ÚNICA de membresía
+assignments[].mathematicalRank: number  // puesto sin resolución
 ```
 
 Reglas:
 
-1. **Cobertura exacta**: `ranking` contiene exactamente una entrada por participante del
-   roster oficial congelado, en el ámbito de la ronda. No hay participantes vivos fuera del
-   roster ni entradas duplicadas.
-2. **Orden**: el `rank` refleja el orden oficial. Si existe una resolución válida, el orden
-   dentro de cada grupo de empate es el resuelto; sin resolución válida, el grupo queda
-   `tied: true` y no se inventa un orden (`AC-3I-14` se conserva).
-3. **Empates**: varios participantes pueden compartir `rank`; un grupo resuelto conserva
-   `tied: true` (el empate existió) y expone el orden resuelto en `rank`.
-4. **Ausentes y sin puntuación**: `didNotShow: true` → `source: 'absence'`, `rank: null`,
-   `isPodium: false`, `isRecognition: false`, `isQualified: false`, `finalNetScore: null`.
-   Un participante del roster sin ninguna nota → `source: 'roster'`, `rank: null`, mismos
-   flags en falso. Ninguno consume cupo ni se convierte en cero implícito. Aparecen en
-   `ranking` para que la cobertura sea exacta, pero **no** en `awarded`.
-5. `finalNetScore` es presentación y auditoría; **no** entra en la firma (§7.4).
-6. `isPodium` es `rank !== null && rank <= 3` (podio fijo de 3, 3F); `isRecognition` es
-   `rank !== null && rank > 3 && rank <= lastAwardedRank` con la política congelada de ámbito
-   (§11.4). Ambos son vistas de presentación; la autoridad es `awarded` + la política.
+1. La membresía se calcula **solo** desde el ranking matemático sin resolución:
+   `m(p) >= 1 && m(p) <= slots`, con expansión D3: si el grupo que ocupa el puesto de corte
+   tiene más de un miembro, **todos** califican.
+2. `qualificationCut.qualifiedParticipantIds` es **derivado** y debe ser igual, mismo orden
+   canónico, a `qualification.qualifiedParticipantIds`.
+3. `qualification.assignments[].rank` es el puesto **resuelto** (presentación).
+   `qualificationCut.assignmentRanks[].rank` es el puesto **matemático** (firma).
+   Pueden diferir en un empate resuelto en la frontera; no es divergencia.
+4. `tieAtCut` se calcula con puestos matemáticos y es igual en ambos registros.
+5. `qualifiedCount = qualifiedParticipantIds.length`.
+6. Un ausente o sin nota nunca pertenece y no consume cupo.
+7. Una cualificación ya congelada no se reescribe **dentro del artefacto**. El puntero
+   `qualifications[roundId]` puede ser reemplazado durante una reapertura; el registro
+   anterior se conserva en `qualificationHistory`, que es append-only. Un artefacto
+   `legacy_backfill` que no pueda demostrar la igualdad se marca `verified:false` y no se
+   presenta como vigente.
 
-### 6.3 `AwardedEntry`
+La firma 3I **no cambia**: `computeRoundMaterialProjection` sigue calculando el corte sin
+resolución. La corrección está en la cualificación, no en la proyección.
 
-Conjunto premiado **firmado**, calculado sobre el resultado matemático **sin aplicar la
-resolución** y con la misma membresía que la proyección material de 3I:
+### 6.4 `ranking`
 
 ```text
-AwardedEntry { participantId, rank, tied, didNotShow }
+RankingEntry {
+  participantId, participantName,
+  rank: number | null,             // resuelto; null si ausente/sin nota
+  tied: boolean,                   // true si pertenece a un grupo de empate (aunque resuelto)
+  didNotShow: boolean,
+  finalNetScore: number | null,
+  judgeCount: number,
+  isPodium: boolean,               // rank <= 3
+  isRecognition: boolean,          // 3 < rank <= lastAwardedRank
+  isQualified: boolean,            // membresía de §6.3
+  source: 'score' | 'absence' | 'roster'
+}
 ```
 
-Predicado exacto:
+- Cobertura exacta: una entrada por participante del roster congelado.
+- `tied` se toma de `debateTieGroups`, no de `DancerResult.isTied` (que el motor pone `false`
+  al resolver).
+- Ausente/sin nota: `rank:null`, `finalNetScore:null`, flags de premio y clasificación en
+  `false`, `source:'absence'|'roster'`.
+
+### 6.5 `awarded`
+
+Conjunto premiado **firmado**, calculado sin resolución:
 
 ```text
 rank !== null && rank <= lastAwardedRank && didNotShow === false
 ```
 
-Reglas:
+No se deriva de `ranking` resuelto. En un empate de frontera de premios, el conjunto firmado
+conserva a todos los empatados en el puesto matemático.
 
-1. La exclusión de ausentes es obligatoria: el motor 3I filtra `!row.didNotShow` antes de
-   firmar (`src/services/tieResolutionIntegrity.ts`). Incluirlos cambiaría la firma para la
-   misma ronda y rompería la compatibilidad.
-2. `awarded` **no** se deriva del `ranking` resuelto. En un empate en la frontera de premios,
-   la resolución puede asignar un puesto fuera de `lastAwardedRank`; el conjunto firmado sigue
-   siendo el matemático (todos los empatados en el puesto firmado). Derivarlo del ranking
-   resuelto haría que el artefacto se declarara divergente en la operación que existe para
-   resolver.
-3. `ranking` y `awarded` se contrastan con la derivación matemática al publicar y en la
-   auditoría; una discrepancia estructural (participante duplicado, fuera de roster, `rank`
-   nulo incluido) es `result_integrity_violation`.
-4. No es una segunda fuente de verdad: es el subconjunto firmado que el artefacto conserva
-   para poder recalcular `materialSignature` sin notas vivas.
-
-### 6.4 Ciclo de vida
+### 6.6 Ciclo de vida
 
 ```text
-abrir ronda ──► [sin RoundResult]
-cerrar ──────► [sin RoundResult]
-finalizar/publicar ──► RoundResult v1 (status published)
-reabrir ─────► RoundResult v1 sigue publicado como HISTÓRICO
-corregir + volver a publicar ──► RoundResult v2 (supersedes v1)
-                                 v1.status = superseded, v1 en history
+publicar v1 ──► current=v1(published), history=[], last=v1
+reabrir     ──► current=null, history=[v1(published)], last=v1
+                 (v1.status sigue 'published'; no hay v2)
+publicar v2 ──► v2.supersedesResultId=v1
+                 v1.status='superseded', v1.supersededByResultId=v2
+                 current=v2(published), history=[v1(superseded)], last=v2
 ```
 
-- `status` terminal: un `published` superado pasa a `superseded`; no vuelve a `published`.
-- El historial es append-only y plano, y vive solo en el contenedor
-  `roundResults[roundId].history`; el artefacto no anida historiales.
-- No existe endpoint para borrar, reactivar ni editar un `RoundResult`.
-- La reapertura **no** borra ni reescribe el artefacto: cambia el puntero `current` y conserva
-  el anterior en `history`.
+- `published → superseded` ocurre **solo** al publicar el sucesor, en la misma transacción.
+- `supersedesResultId` se escribe al crear vN y es inmutable.
+- `supersededByResultId` se escribe solo en la transición terminal.
+- No hay dos artefactos `published` por ronda.
+- No se borra, reordena ni reescribe un artefacto.
 
-### 6.5 Inmutabilidad
+### 6.7 Inmutabilidad y espejo
 
-Una vez escrito, un `RoundResult` es inmutable byte a byte salvo la transición
-`published → superseded` (que solo cambia `status` y añade el vínculo de sucesión). La
-implementación futura debe rechazar cualquier intento de modificar `ranking`, `awarded`,
-`qualificationCut`, `materialSignature` o `snapshotRef` de un artefacto existente.
-
-### 6.6 Persistencia y compatibilidad
-
-- Se persiste como clave superior opcional `roundResults` (§14), **sin** cambiar
-  `schemaVersion` (sigue 3).
-- El artefacto referencia `QualificationRecord`; mientras exista la colección
-  `qualifications` de 3F, la publicación escribe ambas en la misma transacción y una prueba
-  de igualdad impide que diverjan. `RoundResult` es la autoridad de presentación; la
-  colección histórica se conserva por compatibilidad y auditoría.
-- El artefacto **no** se sintetiza en migraciones. Su ausencia significa «sin resultado
-  canónico», nunca «resultado vacío».
+- Un artefacto es inmutable salvo `published → superseded` + `supersededByResultId`.
+- En la transacción de publicación, `current.qualification.qualifiedParticipantIds` debe ser
+  igual a `qualifications[roundId].qualifiedParticipantIds`; una divergencia es
+  `result_integrity_violation` y no se persiste.
+- La igualdad se verifica **solo en la transacción de publicación**. No es un invariante
+  permanente: `exitDeliberation` puede reescribir el puntero `qualifications[roundId]`
+  durante una reapertura; el registro anterior queda en `qualificationHistory`.
+- `GET /api/rounds/:id/qualification`: si la ronda está publicada y `isResultAuthoritative`,
+  devuelve `RoundResult.qualification`. Si no, un juez recibe `403` (no publicada o fuera de
+  panel); un admin/superadmin recibe el registro 3F con `historical:true`, nunca como decisión
+  vigente.
 
 ---
 
-## 7. `resultSignature` — semántica y compatibilidad
+## 7. `resultSignature`
 
-### 7.1 Decisión `HG-3J-07 = OPCIÓN C`
-
-Se mantiene el universo cerrado de 3I:
+### 7.1 Universo (Opción C)
 
 ```text
 MaterialProjection {
-  roundId,
-  snapshotRef,
-  roundType,
-  lastAwardedRank,
-  awarded[],            // participantes premiados 1..lastAwardedRank
-  debateTieGroups[],    // grupos de empate de debate
-  qualificationCut      // slots, qualifiedParticipantIds, tieAtCut, assignmentRanks
+  roundId, snapshotRef, roundType, lastAwardedRank,
+  awarded[], debateTieGroups[], qualificationCut
 }
 ```
 
-La ampliación de la Opción C se materializa en `RoundResult`:
+- `RoundResult` amplía la representación (ranking completo), no la firma.
+- `qualificationCut` se calcula sin resolución; su membresía coincide con §6.3.
+- `tiedScore` se guarda en el artefacto y en el grupo, fuera de la firma.
+- La resolución no entra en la firma; se vincula por `resultSignature`.
 
-- `RoundResult.ranking` representa el **resultado completo** (todos los participantes del
-  roster, orden oficial, empates, ausencias, clasificación y puntuación de presentación);
-- `RoundResult.awarded` expone la tabla premiada;
-- `RoundResult.qualificationCut` y `RoundResult.tieResolution` se mantienen **explícitos y
-  separados**;
-- la **firma** sigue cubriendo solo el subconjunto material cerrado de 3I.
-
-Así se evita una segunda firma incompatible y se preserva toda resolución 3I existente.
-
-### 7.2 Qué representa la firma
-
-La firma representa una **identidad material de conjunto**, no un ordenamiento total:
-
-1. **Participantes**: los del roster congelado que entran en `awarded` o en un grupo de
-   empate de debate. Un participante fuera de premios y fuera de empate **no** altera la
-   firma (cota deliberada de 3I §13.2; DJ-22 queda documentado, no reabierto).
-2. **Ranking representado**: `awarded` (puestos 1..`lastAwardedRank`) y `qualificationCut`
-   (`assignmentRanks` hasta `max(slots, lastAwardedRank)`). El ranking completo vive en el
-   artefacto, pero no en la firma.
-3. **Corte de cualificación**: explícito en la proyección (`slots`,
-   `qualifiedParticipantIds`, `tieAtCut`, `assignmentRanks`). Se calcula **sin aplicar** la
-   resolución, porque con `cut_line_tie_expansion` el conjunto de clasificados es invariante
-   a la resolución (todos los empatados en el corte avanzan). Esa invariancia es una
-   precondición verificable; si la regla cambiara, la firma dejaría de ser válida y el
-   cambio exigiría una nueva versión de firma.
-4. **Uno o varios grupos de empate**: `debateTieGroups[]` admite cero, uno o varios grupos;
-   cada grupo lleva `participantIds`, `ranks`, `scope` y `tiedScore` de presentación.
-5. **¿La resolución representa ordering?** No dentro de la firma. La resolución es una
-   decisión humana vinculada por `resultSignature`; `RoundResult.ranking` expone el orden
-   resuelto, pero la firma describe el insumo matemático sobre el que se deliberó. Incluir
-   el orden resuelto en la firma sería circular (ADR-3I-006 se conserva).
-6. **`tiedScore`**: se almacena en el artefacto y en el grupo para presentación/auditoría,
-   pero **no** entra en la firma. Es derivado de puntuaciones y no añade identidad material
-   más allá de la membresía y los puestos; incluirlo haría que ruido numérico no material
-   invalidara resoluciones. La autoridad de redondeo es del servidor (§12).
-7. **Permutación y cobertura exacta**: una resolución solo es aplicable si es una biyección
-   entre los participantes del grupo y los puestos de ese grupo; cada participante aparece
-   exactamente una vez, cada puesto del grupo exactamente tantas veces como participantes, no
-   hay participantes ajenos ni puestos inventados, y no se mueve a nadie entre grupos. Con
-   varios grupos, la validación es por grupo y la unión debe cubrir exactamente el tie set.
-8. **Determinismo**: serialización canónica con orden fijo, arrays ordenados según el
-   algoritmo exacto de 3I, sin timestamps, textos, IDs aleatorios, `Round.version` ni
-   puntuaciones. Se conserva la función y la cadena de 3I; `signatureVersion: '3I.1'` es
-   metadata del artefacto, fuera de la cadena firmada.
-9. **Compatibilidad Step 3I**: la firma de una resolución existente sigue siendo la misma
-   para los mismos insumos. `RoundResult.materialSignature` reutiliza esa firma; no se crea
-   una segunda firma. El artefacto añade `signatureVersion` para poder evolucionar el
-   universo en una fase posterior, pero 3J **no** lo cambia.
-10. **Autoridad frente a recomputación viva**: una ronda publicada se lee desde
-    `RoundResult`. La firma permite verificar que el artefacto corresponde al resultado
-    material; no se recalcula el resultado oficial desde `scores` vivos para presentarlo.
-
-### 7.3 Canonicalización
-
-Se conserva la serialización exacta de 3I (`computeResultSignature`):
+### 7.2 Serialización canónica (idéntica a 3I)
 
 ```text
 round=<roundId>
 snapshot=<snapshotRef|->
 type=<roundType|->
 lastAwarded=<lastAwardedRank>
-awarded=<entradas "id:rank:t|u:x|p" ordenadas lexicográficamente, unidas por coma>
-ties=<grupos "idsOrdenados@ranksOrdenados^scope" ordenados lexicográficamente, unidos por ;>
+awarded=<id:rank:t|u:x|p ordenados lexicográficamente>
+ties=<ids@ranks^scope ordenados lexicográficamente>
 q=<slots|->
-qids=<ids ordenados, unidos por coma>
+qids=<ids ordenados>
 tieAtCut=<1|0>
-qranks=<entradas "id:rank" ordenadas lexicográficamente, unidas por coma>
+qranks=<id:rank ordenados lexicográficamente>
 ```
 
-La implementación **debe reutilizar** `computeResultSignature`; un verificador no puede
-reimplementar el orden con criterios distintos (rango primero, etc.). Se prohíbe introducir
-`JSON.stringify` dependiente del orden de inserción, `localeCompare` dependiente de locale o
-cualquier timestamp. `signatureVersion` es un metadato del artefacto y **no** forma parte de
-la cadena firmada.
+Se reutiliza `computeResultSignature`; no se reimplementa el orden. `signatureVersion` está
+fuera de la cadena.
 
-**Deuda documentada:** la concatenación de 3I no es inyectiva ante identificadores que
-contengan los separadores. En 3J se mantiene el formato para no invalidar firmas, y se añade
-una validación de identificadores (sin separadores reservados) en la frontera de escritura.
-Una corrección del formato exigiría `signatureVersion` nueva y migración de bindings; queda
-**fuera** de 3J.
+### 7.3 Reconstrucción
 
-### 7.4 Fuera de la firma (explícito)
+`reconstructRound(result)` usa **verbatim** `roundId`, `snapshotRef`, `roundType`,
+`lastAwardedRank`, `awarded`, `debateTieGroups`, `qualificationCut`; no consulta resolvers,
+`round.type`, `modality.roundType`, `snapshot.roundType` ni notas vivas. Postcondición:
 
-- `finalNetScore`, `judgeCount`, `participantName`;
-- `tiedScore`;
-- `publishedAt`, `publishedByUserId`, `resultId`, `publicationId`;
-- `Round.version`, `state.version`, `revision`;
-- textos de justificación, mensajes, motivos de auditoría;
-- orden resuelto dentro de un empate;
-- cualquier campo cosmético o de UI.
+```text
+computeResultSignature(reconstructRound(result)) === result.materialSignature
+```
+
+Una discrepancia es `result_integrity_violation`; no se repara.
+
+### 7.4 Fuera de la firma
+
+`finalNetScore`, `judgeCount`, `participantName`, `tiedScore`, `publishedAt`, `resultId`,
+`publicationId`, `version`, `round.version`, `state.version`, textos, orden resuelto,
+`qualification.assignments[].rank`.
 
 ---
 
@@ -574,690 +464,870 @@ Una corrección del formato exigiría `signatureVersion` nueva y migración de b
 
 ### 8.1 Estados
 
-Se conservan los estados de 3I sin cambios:
+Se conservan `active`, `superseded`, `invalidated` y `stale` derivado de 3I. Terminales no se
+reescriben. No hay reactivación.
 
-| Estado | Persistido | Autoriza | Notas |
-|---|---|---|---|
-| `active` + firma coincide | sí | sí | Registro vigente |
-| `active` + firma distinta | sí | no | `stale` derivado en lectura |
-| `superseded` | sí | no | Terminal; no se reescribe |
-| `invalidated` | sí | no | Terminal; no se reescribe |
-| legacy unbound válido | no | sí, por igualdad de tie set | §13 |
+### 8.2 Registro
 
-### 8.2 Cobertura exacta y permutación
+- Solo un juez del panel efectivo.
+- Ronda deliberable según `resolveEffectiveRoundType`.
+- Tie set calculado sin resolución.
+- Cobertura exacta: biyección participantes↔puestos, sin ajenos, sin duplicados, sin mover
+  entre grupos.
+- `expectedResolvedAt` protege el reemplazo.
 
-Al registrar una resolución:
+### 8.3 Validez
 
-1. El usuario debe ser `judge` del panel efectivo de la ronda.
-2. La ronda debe ser deliberable según `resolveEffectiveRoundType` (§13).
-3. El tie set se calcula **sin** aplicar la resolución.
-4. `resolvedRanking` debe cubrir exactamente la unión de grupos de debate:
-   - mismo conjunto de participantes (sin faltantes, sobrantes ni duplicados);
-   - mismos puestos, con la misma multiplicidad;
-   - permutación solo dentro de cada grupo;
-   - ningún participante de otro ámbito.
-5. `expectedResolvedAt` sigue siendo el guardián de concurrencia.
+Se evalúa contra la firma material y el tie set vigente. Un cambio material deja el registro
+`stale`; un cambio que devuelve la proyección al valor deliberado lo vuelve válido sin
+escritura. `superseded`/`invalidated` no se reactivan.
 
-Un fallo es `400 tie_resolution_invalid` (payload) o `409 conflict.scope='tie_resolution'`
-(versión/estado), nunca una aplicación parcial.
-
-### 8.3 Validez material
-
-La validez se evalúa contra `materialSignature` y el tie set vigente, con la misma función y
-el mismo orden de discriminadores de 3I (`superseded`, `legacy_mismatch`,
-`medal_scope_changed`, `qualification_changed`, `result_changed`, `score_corrected`,
-`round_reopened`). 3J **no** añade criterios de desempate ni elige ganadores.
-
-Un registro `active` cuya firma dejó de coincidir es `stale` de forma derivada. Si una
-corrección posterior devuelve la proyección exactamente al valor deliberado, el registro
-vuelve a ser válido sin escritura: no es una reactivación de estado, es la misma derivación de
-3I. Ningún estado terminal (`superseded`/`invalidated`) se reactiva.
-
-### 8.4 Supersesión y reapertura
-
-- Nueva resolución: la anterior `active` pasa a `superseded` y se copia a `history`.
-- Reapertura: la `active` pasa a `superseded` con `round_reopened`; permanece como registro
-  vigente hasta que una nueva la desplace.
-- Los estados terminales no se reescriben.
-- El historial es plano, append-only y sin anidamiento.
-
-### 8.5 Relación con `RoundResult`
-
-`RoundResult.tieResolution` es una referencia, no una copia autoritativa:
+### 8.4 Relación con RoundResult
 
 ```text
 RoundResultTieRef {
-  key: string
-  resolvedAt: string
-  resultSignature: string
-  statusAtPublication: 'active' | 'superseded' | 'invalidated'
+  key, resolvedAt, resultSignature,
+  statusAtPublication: 'active' | 'superseded' | 'invalidated',
   appliedAtPublication: boolean
 }
 ```
 
-`appliedAtPublication: true` solo si la resolución era válida al publicar. El artefacto es
-histórico: `statusAtPublication` **no** se actualiza después. El estado vivo se lee de
-`tieResolutions[clave].status` y puede ser `superseded`/`invalidated` sin mutar el artefacto.
-Una lectura que necesite el estado vigente debe consultar ambos: el artefacto dice qué se
-aplicó al publicar; el registro vivo dice qué es hoy. Si después la firma deja de coincidir
-(corrección post-publicación), se exige reapertura; nunca se muta `RoundResult`.
+`statusAtPublication` no se actualiza. El estado vivo se lee de `tieResolutions`.
+
+### 8.5 Corrección D3
+
+La resolución solo ordena. La membresía de cualificación se calcula con puestos matemáticos
+(§6.3). Aplicar, sustituir o invalidar una resolución no cambia `qualifiedParticipantIds` ni
+`tieAtCut`.
 
 ---
 
 ## 9. Finality
 
-### 9.1 Matriz de mutaciones
+### 9.1 Matriz exhaustiva de mutaciones
 
-| Operación | `draft`/`ready` | `open`/`scoring` | `deliberating`/`closed` | `published` |
-|---|---|---|---|---|
-| Nota de juez (`POST /api/scores`) | según panel | permitido | rechazado | rechazado |
-| Ausencia de juez (`POST /api/scores/absent`) | según panel | permitido | **409 `score_finality`** | **409 `published_result_immutable`** |
-| Corrección admin (`PUT /api/scores/:id`) | permitido | permitido | permitido con motivo | **409 `published_result_immutable`** |
-| Corrección administrativa (`POST /api/scores/administrative-correction`) | permitido | permitido | permitido con motivo | **409 `published_result_immutable`** |
-| Ausencia oficial | permitido | **409 `roster_frozen`** | **409 `roster_frozen`** | **409 `roster_frozen`** |
-| Reemplazo de participante (`POST /api/dancers`) | permitido | **409 `roster_frozen`** | **409 `roster_frozen`** | **409 `roster_frozen`** |
-| Borrado de nota (`DELETE /api/scores/:id`) | permitido | permitido | **409 `score_finality`** | **409 `score_finality`** |
-| Reapertura | n/a | n/a | permitido (superadmin, motivo) | permitido (superadmin, motivo) |
-| Reset administrativo | permitido | permitido | guarda `reset_finality` | guarda `reset_finality` |
-| Restore | permitido | permitido | guarda `reset_finality` | guarda `reset_finality` |
-| Resolución de empate | rechazado | permitido | permitido | **409 `round_not_mutable`** |
+Estados: `d/r` = draft/ready; `o/s` = open/scoring; `del/cl` = deliberating/closed; `pub` =
+published. `409` indicado con código.
 
-Las filas con `409` son intencionales. No se rebajan para «desbloquear» a un administrador.
-
-### 9.2 Corrección material posterior a la publicación
-
-`HG-3J-02` ratifica una supersesión controlada, no una mutación silenciosa:
-
-```text
-resultado publicado vN
-        ↓
-corrección material solicitada
-        ↓
-409 published_result_immutable  (por defecto, sin efectos)
-        ↓
-reapertura formal (superadmin + motivo ≥ 10)
-        ↓
-corrección aplicada sobre la ronda reabierta
-        ↓
-nueva finalización
-        ↓
-RoundResult vN+1 + nueva firma + nueva cualificación
-        + nueva entrada de publicationHistory
-        ↓
-vN permanece como histórico (superseded)
-```
+| # | Mutación | Ruta | Actor | Estados permitidos | Guarda / conflicto | Auditoría | Impacto |
+|---|---|---|---|---|---|---|---|
+| M01 | Nota de juez | `POST /api/scores` | judge del panel | `o/s` (legacy `d/r`) | panel + revisión; `del/cl` → `409 score_finality`; `pub` → `409 published_result_immutable` | `score_submission` | ranking/corte |
+| M02 | Ausencia de juez | `POST /api/scores/absent` | judge del panel | `o/s` | ídem; `pub` → `published_result_immutable` | `absence_reported` | ranking |
+| M03 | Traslado | `POST /api/scores/transfer` | admin/super | `d/r`,`o/s` | origen y destino mutables; si no `409 score_finality` | `score_reassigned` | ranking |
+| M04 | Corrección in-place | `PUT /api/scores/:id` | admin/super | `d/r`,`o/s`,`del/cl` con motivo; `pub` → `409 published_result_immutable` | `isResultFinal` + revisión | `score_override` | ranking/corte |
+| M05 | Corrección administrativa | `POST /api/scores/administrative-correction` | admin/super | ídem | ídem | `score_override` | ranking/corte |
+| M06 | Borrar nota | `DELETE /api/scores/:id` | superadmin | `d/r`,`o/s`; `del/cl`/`pub` → `409 score_finality` | `isResultFinal` | `score_deleted` | ranking/corte |
+| M07 | Crear/reemplazar participante | `POST /api/dancers` | admin/super | `d/r` | protegido ⇒ `409 roster_frozen`; cambio de identidad ⇒ `409 roster_content_conflict` | `dancer_created`/`dancer_updated` | roster futuro |
+| M08 | Borrar participante | `DELETE /api/dancers/:id` | admin/super | `d/r` | protegido ⇒ `409 roster_frozen`; notas finales ⇒ `409 score_finality` | `dancer_deleted` | roster/notas |
+| M09 | Importar participantes | `POST /api/dancers/batch-import` | admin/super | `d/r` | protegido ⇒ `409 roster_frozen`; lote atómico | `participant_batch_imported` + `dancer_*` | roster |
+| M10 | Ausencia oficial | `POST /api/dancers/:id/official-absence` | admin/super | `d/r` para el ámbito; si el ámbito toca ronda congelada → `409 roster_frozen` | §10 | `official_absence_confirmed`/`official_absence_revoked` | roster congelado |
+| M11 | Voto de podio | `POST /api/podium/vote` | judge panel (admin/super diferido) | `o/s`,`del/cl`; `pub` → `409 round_not_mutable` | panel | `podium_vote_cast` | alerta de debate |
+| M12 | Descartar alertas | `POST /api/podium/clear-alerts` | admin/super | cualquiera | — | `debate_alert_dismissed` | no material |
+| M13 | Resolución de empate | `POST /api/podium/tie-resolution` | judge panel | `o/s`,`del/cl`; `d/r`/`pub` → `409 round_not_mutable` | panel + tipo + cobertura | `tie_resolved` (+ superseded) | orden/corte |
+| M14 | Crear ronda | `POST /api/rounds` | admin/super | n/a | modalidad existe; tipo requerido en 3J | `round_created` | ninguna |
+| M15 | Editar ronda | `PUT /api/rounds/:id` | admin/super | `d/r` completo; `o/s`/`del/cl` solo nombre/tiempos; `pub` → `409 round_not_mutable` | `expectedRoundVersion` | `round_updated` | config futura |
+| M16 | Borrar ronda | `DELETE /api/rounds/:id` | admin/super | `d/r`, sin snapshot ni notas | `409 round_content_conflict`/`round_not_mutable` | `round_deleted` | unidad de resultado |
+| M17 | Abrir ronda | `POST /api/rounds/:id/open` | admin/super | `d/r`,`open` | congela config + roster; `expectedRoundVersion` | `round_opened` | marco del resultado |
+| M18 | Cerrar ronda | `POST /api/rounds/:id/close` | admin/super | `o/s`,`del` | quórum + deliberación; `409 round_deliberation_required`/`quorum_not_satisfied` | `round_closed` | resultado provisional |
+| M19 | Publicar | `POST /api/rounds/:id/finalize` | admin/super | `closed`; `pub` idempotente | tipo + firma + integridad; `expectedRoundVersion` obligatorio | `round_result_published` | **crea autoridad** |
+| M20 | Reabrir | `POST /api/rounds/:id/reopen` | superadmin | `del/cl`,`pub` | motivo ≥10; `expectedRoundVersion` obligatorio | `round_reopened`, `round_result_superseded` | retira autoridad |
+| M21 | Emergencia quórum | `POST /api/rounds/:id/emergency-quorum-override` | admin/super | `o/s`,`del` | motivo; delega en close | `quorum_override_requested` | cierre forzado |
+| M22 | Ready | `POST /api/rounds/:id/ready` | admin/super | `draft` | `expectedRoundVersion` | `round_status_changed` | ninguna |
+| M23 | Draft | `POST /api/rounds/:id/draft` | admin/super | `ready` | sin snapshot/notas | `round_status_changed` | ninguna |
+| M24 | Panel | `PUT /api/rounds/:id/panel` | admin/super | `d/r` | panel congelado después | `judge_panel_updated` | quórum |
+| M25 | Bloquear panel | `POST /api/rounds/:id/panel/lock` | admin/super | `d/r` | — | `judge_panel_locked` | congela panel |
+| M26 | Quórum | `PUT /api/rounds/:id/quorum` | admin/super | `d/r` | bloqueado tras lock | `quorum_updated` | publicabilidad |
+| M27 | Reset | `POST /api/admin/reset` | superadmin | cualquiera | `reset_finality` + `forceReset` + motivo | `admin_reset` | borra notas, preserva artefactos |
+| M28 | Restore | `POST /api/admin/restore` | superadmin | cualquiera | `reset_finality` + validación de artefactos; `forceReset` solo no publicadas | `admin_restore` | reemplaza estado |
+| M29 | Backfill | `POST /api/admin/round-results/backfill` | superadmin | `published` sin artefacto | dry-run + motivo + respaldo | `round_result_backfill_executed` | crea `legacy_backfill` |
+| M30 | Competencia | `PUT /api/competition` | admin/super | sin ronda con snapshot afectada | si afecta ronda congelada → `409 round_not_mutable` | `competition_updated` | escala/penalización |
+| M31 | Categorías | `PUT /api/categories` | admin/super | sin ronda congelada afectada | `409 round_not_mutable` | `categories_updated` | pesos/ámbito |
+| M32 | Criterios | `PUT /api/criteria` | admin/super | sin ronda congelada afectada | `409 round_not_mutable` | `criteria_updated` | pesos |
+| M33 | Rúbricas | `POST /api/rubrics`; `PUT/DELETE /api/rubrics/:id`; `POST /api/rubrics/:id/clone`; `POST /api/rubrics/:id/lock`; `POST /api/rubrics/:rubricId/criteria`; `PUT/DELETE /api/rubrics/:rubricId/criteria/:criterionId`; `POST /api/rubrics/:rubricId/criteria/:criterionId/activate`; `POST /api/rubrics/:rubricId/criteria/:criterionId/deactivate`; `PUT /api/rubrics/:rubricId/criteria/reorder`; `PUT /api/rubrics/:rubricId/criteria-order` | admin/super | rúbrica no bloqueada | `409 round_not_mutable` | `rubric_*` | config futura |
+| M34 | Penalizaciones | `POST /api/penalties`; `PUT/DELETE /api/penalties/:id`; `POST /api/penalties/:id/activate`; `POST /api/penalties/:id/deactivate`; `POST /api/penalties/:id/archive`; `PUT /api/penalties/reorder` | admin/super | — | `409 round_not_mutable` si afecta ronda | `penalty_definition_*` | penalización |
+| M35 | Competencias/ediciones/reglamentos | `POST /api/competitions`; `PUT/DELETE /api/competitions/:id`; `POST /api/competitions/:id/deactivate`; `POST /api/competitions/:competitionId/editions`; `PUT/DELETE /api/editions/:id`; `POST /api/editions/:id/activate`; `POST /api/editions/:id/deactivate`; `POST /api/editions/:id/archive`; `POST /api/competitions/:competitionId/rulesets`; `PUT/DELETE /api/rulesets/:id`; `POST /api/rulesets/:id/archive`; `POST /api/rulesets/:rulesetId/versions`; `PUT/DELETE /api/ruleset-versions/:id`; `POST /api/ruleset-versions/:id/activate`; `POST /api/ruleset-versions/:id/lock`; `POST /api/ruleset-versions/:id/clone`; `POST /api/ruleset-versions/:id/archive` | admin/super | — | guards de engine | `competition_*`/`edition_*` | procedencia |
+| M36 | Crear usuario | `POST /api/users` | superadmin | — | rol válido | `user_created` | actor futuro |
+| M37 | Reemplazar usuarios | `PUT /api/users` | superadmin | — | último superadmin | `user_updated` | identidad |
+| M38 | Presencia | `POST /api/judge/presence` | judge panel | `o/s` | panel | `judge_presence_updated` | quórum |
+| M39 | Mensaje de debate | `POST /api/debate/messages` | judge/admin/super | `o/s`,`del` | ronda/panel | `debate_message_created` | no material |
+| M40 | Revisión de nota | `POST /api/scores/review-requests`; `POST /api/scores/review-requests/:id/resolve` | judge/admin | `o/s` | — | `score_review_request_*` | no material |
+| M41 | Exportar acta | `GET /api/admin/export` | admin/super | `published` con artefacto | solo publicadas; integridad | — (lectura) | acta |
 
 Reglas:
 
-1. La corrección **no** se aplica sobre el artefacto publicado. No hay «corrección en
-   caliente» del resultado oficial.
-2. La reapertura retira la autorización vigente y supersede la resolución activa (3I §16).
-3. La nueva publicación crea un `RoundResult` nuevo; el anterior es inmutable e histórico.
-4. La cualificación anterior se conserva en `qualificationHistory` y en el artefacto
-   histórico.
-5. `publicationHistory` gana una entrada con referencia al artefacto anterior.
-6. Toda la cadena se audita (`round_reopened`, `score_*`, `round_result_published`,
-   `round_result_superseded`).
-7. Si la corrección no altera materialmente el resultado, sigue exigiendo reapertura si la
-   ronda está publicada: la UI puede advertirlo, pero el servidor no decide por su cuenta que
-   «no importa».
+- `isResultFinal(round)` bloquea M01–M06, M27/M28 sobre publicadas.
+- `roster_frozen` bloquea M07–M10 si el participante está en `officialRoster` de una ronda
+  con snapshot. **El predicado por participante gobierna sobre el estado global:** `d/r` es
+  el estado permitido para la ruta, pero un participante protegido se rechaza aunque su
+  ronda esté en `draft`; un participante no protegido se permite aunque otra ronda de la
+  modalidad esté abierta.
+- Las filas M07–M10 y M33–M35 se ejecutan por ruta concreta; los grupos `*` de la tabla son
+  solo abreviaturas de la lista de §15.1, que enumera cada ruta.
+- Los rechazos de M07–M10 emiten además `dancer_roster_change_rejected` u
+  `official_absence_rejected`; el intento rechazado nunca escribe el estado.
+- La regla de tokens de §9.1.1 gobierna: primera escritura puede no llevar token; una
+  actualización siempre lo lleva.
+- Ninguna ruta de esta matriz puede quedar sin `code` en un conflicto.
 
-### 9.3 `reset_finality`
+### 9.1.1 Código, scope y token por mutación
 
-Se conserva la política ratificada en 3I:
+| # | Código/scope en conflicto | Token |
+|---|---|---|
+| M01 | `score_finality`, `published_result_immutable`, `score_revision_conflict`, `score_out_of_scale`, `penalty_out_of_range` / `score`, `score_finality`, `published_result`, `penalty_policy` | `expectedRevision` |
+| M02 | `score_finality`, `published_result_immutable`, `score_revision_conflict` / `score_finality`, `published_result`, `score_revision` | `expectedRevision` |
+| M03 | `score_finality`, `round_not_mutable` / `score_finality`, `round_status` | `expectedRoundVersion` |
+| M04 | `published_result_immutable`, `score_finality`, `score_revision_conflict` / `published_result`, `score_finality` | `expectedRevision` |
+| M05 | ídem M04 | `expectedRevision` |
+| M06 | `score_finality` / `score_finality` | `expectedRoundVersion` |
+| M07 | `roster_frozen`, `roster_content_conflict`, `dancer_invalid` / `roster_*` | `stateVersion` |
+| M08 | `roster_frozen`, `score_finality` / `roster_frozen`, `score_finality` | `stateVersion` |
+| M09 | `roster_frozen`, `dancer_invalid` / `roster_frozen`, `roster` | `stateVersion` |
+| M10 | `roster_frozen`, `absence_revision_conflict`, `invalid_absence_payload` / `roster_frozen`, `absence_revision` | `expectedRevision` |
+| M11 | `round_not_mutable` / `round_status` | — |
+| M12 | `validation_failed` | — |
+| M13 | `round_not_mutable`, `tie_resolution_invalid`, `round_type_conflict` / `tie_resolution`, `round_type` | `expectedResolvedAt` |
+| M14 | `round_type_unresolved`, `validation_failed` | — |
+| M15 | `round_not_mutable`, `round_version_conflict` / `round_status`, `round_version` | `expectedRoundVersion` |
+| M16 | `round_not_mutable`, `round_content_conflict` | `expectedRoundVersion` |
+| M17 | `round_not_mutable`, `round_version_conflict`, `roster_frozen` | `expectedRoundVersion` |
+| M18 | `round_deliberation_required`, `quorum_not_satisfied`, `round_not_mutable` | `expectedRoundVersion` |
+| M19 | `round_deliberation_required`, `round_type_unresolved`, `round_type_conflict`, `result_integrity_violation` | `expectedRoundVersion` |
+| M20 | `round_not_mutable`, `round_version_conflict` | `expectedRoundVersion` |
+| M21 | `round_deliberation_required`, `round_not_mutable`, `override_reason_required` | `expectedRoundVersion` |
+| M22-M23 | `round_not_mutable`, `round_version_conflict` | `expectedRoundVersion` |
+| M24-M26 | `round_not_mutable`, `round_version_conflict` | `expectedRoundVersion` |
+| M27 | `reset_finality`, `reset_reason_required` | `stateVersion` |
+| M28 | `reset_finality`, `state_shape_invalid`, `persistence_unavailable` | `stateVersion` |
+| M29 | `state_shape_invalid`, `persistence_unavailable` | `stateVersion` |
+| M30-M32 | `round_not_mutable`, `validation_failed` | `stateVersion` |
+| M33-M35 | `round_not_mutable`, `validation_failed` | `stateVersion` |
+| M36-M37 | `state_shape_invalid`, `validation_failed` | `stateVersion` |
+| M38-M39 | `round_not_mutable`, `judge_not_in_panel` | — |
+| M40 | `round_not_mutable` | `expectedRevision?` |
+| M41 | `result_integrity_violation`, `result_not_available` | — |
 
-- si el reset dejaría una ronda `closed`/`published` sin notas, responde `409` con
-  `code: 'reset_finality'`, `conflict.scope: 'reset_finality'` y `affectedRounds[]`;
-- `forceReset: true` + `reason` (≥ 10 caracteres) por superadmin ejecuta el reset, audita el
-  forzado y deja la deriva visible;
-- las rondas, snapshots, cualificaciones, historiales, resoluciones y `RoundResult` **nunca**
-  se borran;
-- se corrige la comprobación de pertenencia para usar la misma identidad canónica de notas
-  que el resto del sistema, no igualdad ingenua de `roundId`.
+Regla de tokens:
+
+- `expectedRevision` es **opcional en la primera escritura** (no existe nota/ausencia) y
+  **obligatorio en cualquier actualización**; si se envía en la primera, debe ser 0.
+- `expectedRoundVersion` es obligatorio en M03, M06 y M15–M26.
+- `expectedResolvedAt` es opcional en la primera resolución y obligatorio al reemplazarla.
+- `expectedStateVersion` es obligatorio en M07–M09 y M27–M37 (M29 incluido); M10 usa
+  `expectedRevision`. Se envía en el cuerpo.
+- Si el token requerido falta o es inválido: `400 expected_version_invalid`.
+- Las rutas sin token son idempotentes o no mutan autoridad (M11, M12, M14, M38–M41).
+
+### 9.2 Corrección posterior a la publicación
+
+
+
+```text
+publicado vN
+  → intención de corrección → 409 published_result_immutable
+  → reapertura formal (superadmin, motivo ≥10)
+  → corrección sobre ronda reabierta
+  → nueva publicación vN+1 (firma recalculada, puede ser idéntica)
+  → vN queda en history; vN.status='superseded' solo al publicar vN+1
+```
+
+- El artefacto publicado no se muta.
+- La reapertura retira la autorización y supersede la resolución activa.
+- `publicationHistory` registra la reapertura con `resultId`, `publicationId`,
+  `resultVersion`, `kind` y motivo; no se añade una entrada al publicar.
+- La nueva publicación crea un artefacto nuevo, con `supersedesResultId` y `publicationId`.
+
+### 9.3 Reset
+
+Se conserva `reset_finality` + `forceReset` + motivo + auditoría. Rondas, snapshots,
+cualificaciones, historiales, resoluciones y `RoundResult` nunca se borran. `forceReset` puede
+dejar una publicación degradada; se marca `publication_degraded` y la exportación la etiqueta.
+La comprobación de pertenencia usa la identidad canónica de notas (`isScoreInRound`).
 
 ### 9.4 Restore
 
-`HG-3J-02` amplía `DEFERRED-3I-08` y cierra el bypass de `POST /api/admin/restore`:
-
-1. Restore **no** obtiene autorización automática para romper finalidad.
-2. Un `RoundResult` publicado **nunca** se borra, sustituye ni degrada por un restore. Si el
-   estado importado no contiene exactamente los artefactos publicados vigentes (misma
-   `resultId`, misma `version`, misma `materialSignature`, mismo `history` o un superconjunto
-   append-only), el restore responde `409 reset_finality` con `conflict.scope='reset_finality'`;
-   `forceReset` **no** levanta esta prohibición.
-3. Si el estado importado cambia notas, roster, cualificación o snapshot de una ronda
-   publicada, el restore responde `409 reset_finality`. Para corregir ese escenario existe la
-   reapertura formal, no el restore.
-4. `forceReset` solo puede afectar rondas **no publicadas**; exige superadmin, motivo ≥ 10,
-   respaldo verificado y auditoría `admin_restore` (acción propia, no `bundle_imported`).
-5. El estado importado se valida antes de instalarse: claves, formas, `tieResolutions`,
-   `RoundResult` y coherencia con notas/cualificaciones. Un artefacto ausente en una ronda
-   publicada es un estado inválido, no un «borrado limpio».
-6. `appState.version` no puede retroceder (`max(incoming.version, current.version) + 1`).
-7. Si la escritura falla, se restaura el estado anterior en memoria y se responde
-   `503 persistence_unavailable`; nunca se reporta éxito sin verificación física.
-
-Un restore que no toca ninguna ronda publicada sigue permitido con la validación normal. La
-recuperación de un desastre que implique una ronda publicada exige una decisión operativa
-explícita fuera de 3J (reconstrucción + reapertura), no un `forceReset` silencioso.
+1. Validar forma, claves, `schemaVersion`, artefactos y snapshots **antes** de instalar.
+2. Conservar exactamente la cadena de artefactos por ronda: mismo prefijo de versiones,
+   mismos `resultId`/`version`/`materialSignature`/`history`; solo se admite el crecimiento
+   append-only. El crecimiento solo es válido si la ronda está `published` y el nuevo
+   artefacto es exactamente vN+1 `published` con `supersedesResultId` al último publicado.
+   Si la ronda no está `published` (incluida `scoring` tras reapertura), el import debe ser
+   **idéntico** al estado actual; no puede añadir artefactos ni `current`.
+3. Si el import elimina, degrada o reordena un artefacto publicado, `409 reset_finality`;
+   `forceReset` **no** lo permite.
+4. Si cambia notas, roster, cualificación o snapshot de una ronda publicada, `409
+   reset_finality`; la vía es reapertura.
+5. `forceReset` solo afecta rondas no publicadas; exige motivo ≥10, respaldo verificado y
+   auditoría `admin_restore`.
+6. `appState.version = max(incoming.version, current.version) + 1`.
+7. Un fallo de escritura devuelve `503 persistence_unavailable` con `correlationId`, sin ruta
+   absoluta, y restaura el estado anterior.
 
 ### 9.5 Reapertura
 
-Se conserva 3F/3I: superadmin, motivo ≥ 10, `expectedVersion`, historial de publicación,
-supersesión de la resolución activa, reset de `quorumOverridden`. Se añade:
+- `current → history`, `current = null`, `lastPublishedResultId` se conserva.
+- Si la ronda no tiene contenedor (nunca publicada), la reapertura **no** crea uno: `current`
+  sigue `null`, no hay `lastPublishedResultId` y no se escribe historial de artefactos.
+- El artefacto retirado **no** cambia de `status`; sigue `published` hasta vN+1.
+- `round.status = 'scoring'`; `publishedAt` no se limpia.
+- `publicationHistory` recibe una entrada `kind:'published_result'|'published_result_missing'|'closed_only'`.
+  `PublicationHistoryEntry` se extiende con `resultId?`, `publicationId?`, `resultVersion?`,
+  `kind`; las entradas antiguas se leen sin reescribirse.
+- Resolución activa → `superseded` (`round_reopened`).
+- No se recaptura snapshot ni roster.
 
-- el `RoundResult` vigente pasa a histórico;
-- se conserva el puntero al último artefacto publicado;
-- no se borran `closedAt`/`publishedAt` del historial.
+### 9.6 `DEFERRED-3I-08`
+
+`HG-3J-02` cierra por diseño `DEFERRED-3I-08` y lo amplía a `PUT /api/scores/:id`,
+`POST /api/scores/administrative-correction`, ausencia oficial y `POST /api/admin/restore`.
+La implementación debe actualizar `AGENTS.md` en el mismo trabajo para retirar la advertencia
+de que el diferido sigue abierto. Mientras 3J no se implemente, el código conserva el
+comportamiento actual y `AGENTS.md` conserva su advertencia.
 
 ---
 
-### 9.6 Estado de `DEFERRED-3I-08`
+## 10. Official Roster y Official Absence
 
-`HG-3J-02 = APPROVED` **cierra por diseño** el diferido `DEFERRED-3I-08` y lo amplía a las
-cuatro superficies expuestas (`PUT /api/scores/:id`, `POST /api/scores/administrative-correction`,
-ausencia oficial y `POST /api/admin/restore`). La implementación de 3J debe actualizar
-`AGENTS.md` en el mismo trabajo para que deje de afirmar que el diferido sigue abierto y para
-registrar la política de supersesión. Mientras 3J no se implemente, el diferido sigue abierto
-en el código y `AGENTS.md` conserva su advertencia.
+### 10.1 Modelo de ausencia
 
----
-
-## 10. Official Roster
-
-### 10.1 Congelado en la apertura
-
-`openRound` congela en el snapshot:
+`officialAbsence` es un **ledger administrativo** con ámbito:
 
 ```text
-officialRoster: [{
-  participantId,
-  name,
-  bibNumber?,
-  categoryId,
-  modalityId,
-  officialAbsence: { confirmed, reason?, confirmedAt?, confirmedByUserId? } | null
-}]
+OfficialAbsenceLedgerEntry {
+  declarationId, revision, action: 'confirmed' | 'revoked',
+  scope: 'edition' | 'round',
+  roundId?: string | null,
+  categoryId, modalityId, editionId?, competitionId?,
+  reason, timestamp, userId, userName,
+  supersedesDeclarationId?: string | null
+}
+
+OfficialAbsenceRecord {
+  confirmed,                       // espejo del ámbito edición
+  confirmedByUserId, confirmedByUserName, confirmedAt, reason,
+  history?: OfficialAbsenceLedgerEntry[],
+  revision?, editionId?, competitionId?
+}
 ```
 
-Reglas:
+- `scope:'edition'` significa todas las rondas de la modalidad del participante.
+- `scope:'round'` exige `roundId` de la misma modalidad/categoría.
+- `editionId` y `competitionId` son contexto, no selectores.
+- `history` es append-only; revocar añade, no borra.
+- `confirmed` es espejo de presentación; la autoridad es el ledger + snapshot.
 
-1. La identidad, la pertenencia y `officialAbsence` usados para resultados provienen del
-   roster congelado, no de `state.dancers` vivo. La ausencia material tiene **dos** fuentes
-   explícitas y ambas se congelan en el artefacto: (a) `officialAbsence.confirmed` del roster;
-   (b) notas `didNotShow` capturadas por el juez (`POST /api/scores/absent`), que se
-   materializan como `source: 'absence'` en el ranking. La segunda no muta el roster, se
-   captura durante `open`/`scoring` y queda congelada al publicar.
-2. Desde `openRound` en adelante, la **identidad y pertenencia** del roster quedan congeladas:
-   un participante incluido después no entra en esa ronda; uno eliminado después sigue en el
-   resultado; una `officialAbsence` confirmada después no altera el resultado de esa ronda.
-   Las notas `didNotShow` sí se capturan hasta el final de `scoring` y se congelan al publicar;
-   desde `deliberating` ya no se aceptan.
-3. Antes de abrir (`draft`/`ready`) se puede editar el roster y `officialAbsence`. Desde
-   `open` en adelante, `POST /api/dancers` y `POST /api/dancers/:id/official-absence`
-   responden `409 roster_frozen`. **3J no crea una transición de cancelación ni `open →
-   draft`:** una ronda abierta con roster incorrecto no tiene corrección soportada; debe
-   cerrarse y, si procede, reabrirse con supersesión, o esperar a una Human Gate que autorice
-   una transición nueva (`DEFERRED-3J-13`).
-4. `POST /api/dancers` no puede reemplazar silenciosamente a un participante: exige ruta
-   explícita, guarda de estado y auditoría (`dancer_updated`/`dancer_deleted`).
-5. El roster congelado se refleja en `RoundResult` (`rosterRef`, `participantName` por
-   entrada) para que el acta sea legible sin leer estado vivo.
-6. Una corrección de **resultado** posterior a la publicación sigue el flujo de supersesión
-   (§9.2). La supersesión **no** corrige el roster congelado: reutiliza el mismo
-   `officialRoster`. Corregir identidad o pertenencia después de la publicación exige
-   `DEFERRED-3J-13`; no se promete una vía que el congelado prohíbe.
-7. **Predicado de congelación para rutas sin `roundId`:** un participante está protegido si su
-   `id` aparece en el `officialRoster` de **cualquier** ronda en `open`, `scoring`,
-   `deliberating`, `closed` o `published` de su modalidad. `POST /api/dancers` y
-   `official-absence` calculan ese conjunto antes de escribir; si la operación altera
-   identidad, pertenencia o `officialAbsence` de un participante protegido, responden
-   `409 roster_frozen`. Si no está en ninguna ronda abierta o posterior, la operación sigue
-   permitida y auditada.
+Precedencia del resolver de ausencia por ronda:
 
-### 10.2 Ausencia oficial
+```text
+1. última declaración round del roundId (confirmada o revocada)
+2. última declaración edition
+3. registro legacy sin ledger
+4. didNotShow legacy
+5. null
+```
 
-- `POST /api/dancers/:id/official-absence` solo opera antes de `openRound`; desde `open`
-  responde `409 roster_frozen`.
-- `POST /api/scores/absent` (ausencia capturada por el juez) sí opera durante
-  `open`/`scoring`; desde `deliberating`/`closed` responde `409 score_finality` y en
-  `published`, `409 published_result_immutable`.
-- Toda confirmación o revocación emite auditoría `official_absence_confirmed` /
-  `official_absence_revoked`; una ausencia de juez deja su rastro en la nota (`didNotShow`).
-- Revocar una ausencia confirmada no borra el hecho histórico: lo supersede con motivo y
-  auditoría.
-- Una ausencia nunca consume cupo de clasificación ni produce nota 0 implícita (3F se
-  conserva).
+`didNotShow` de juez es un canal **distinto**: `ScoreSubmission` por ronda/juez, capturado en
+`open`/`scoring`, congelado al publicar, nunca escribe `officialAbsence` ni el roster.
+**La ruta de ausencia oficial nunca escribe ni borra `Dancer.didNotShow`**, ni siquiera en
+`scope:'edition'`; el espejo legacy se conserva solo para lectura. Una declaración
+`legacy_did_not_show` en el snapshot es una proyección de lectura y no se escribe de vuelta.
+
+Cada declaración incrementa `revision` (1..n por participante). El cliente envía
+`expectedRevision`; un desfase responde `409 absence_revision_conflict` sin escritura. La
+reconfirmación idéntica es idempotente (`changed:false`).
+
+### 10.2 Congelación
+
+`openRound` construye `officialRoster` con el resolver de §10.1 y lo guarda en el snapshot
+antes de cambiar a `open`. Reglas:
+
+- `officialRoster` presente ⇒ el resultado lee solo el roster; no `state.dancers`.
+- `officialRoster` ausente ⇒ fallback legacy explícito (snapshot pre-3J).
+- `officialRoster: []` ⇒ ronda sin participantes; no fallback.
+- `reopenRound` no reconstruye el roster.
+- `rosterRef` se deriva de `roundId + capturedAt`.
+
+### 10.3 Mutabilidad y protección
+
+```text
+resolveFrozenRoster(round) = snapshot.officialRoster si existe; null si no
+isRosterMutable(round)     = status in {draft, ready} && resolveFrozenRoster(round) === null
+protectedParticipant(id)   = id aparece en resolveFrozenRoster de alguna ronda
+```
+
+Campos protegidos: `id`, `name`, `bibNumber`, `categoryId`, `modalityId`, `officialAbsence`,
+`didNotShow`. `studioOrCountry` no está protegido.
+
+- M07–M10 se rechazan con `409 roster_frozen` si el ámbito toca una ronda con roster
+  congelado.
+- `scope:'round'` sobre una ronda `draft`/`ready` se permite aunque otra ronda de la modalidad
+  esté abierta.
+- `scope:'edition'` exige que **todas** las rondas de la modalidad sean mutables.
+- `POST /api/scores/transfer` usa la ausencia de la ronda de origen, no el booleano global.
+
+### 10.4 Multi-ronda
+
+| R1 | R2 | Acción | Resultado |
+|---|---|---|---|
+| open | draft | ausencia `scope:'round'` R2 | 200; R1 intacta; R2 la congela |
+| open | draft | ausencia `scope:'edition'` | 409 `roster_frozen` |
+| draft | draft | ausencia edición | 200; ambas la congelan |
+| published | draft | revocar `scope:'round'` R2 | 200; R1 y su artefacto intactos |
+| published | open | ausencia `scope:'round'` R2 | 409 `roster_frozen` |
+| published | draft | revocar edición | 409; no hay revocación parcial de edición |
+
+### 10.5 Postcondiciones
+
+**AC-04:** confirmar/revocar una ausencia cuyo ámbito incluye una ronda con snapshot responde
+`409 roster_frozen`; `dancers`, snapshots, `RoundResult`, `qualifications` y `version` quedan
+deep-equal; se audita `official_absence_rejected`; no se emite `official_absence_confirmed`
+ni `official_absence_revoked`.
+
+**AC-05:** `POST /api/dancers`, `DELETE /api/dancers/:id` y `batch-import` que alteren un
+campo protegido de un participante protegido responden `409 roster_frozen`; estado y
+artefactos deep-equal; se audita `dancer_roster_change_rejected`. Cambiar solo
+`studioOrCountry` se permite y audita `dancer_updated`.
 
 ---
 
 ## 11. Configuration Freeze
 
-### 11.1 Componentes congelados
+| Componente | Fuente | Uso |
+|---|---|---|
+| Escala | `snapshot.scoringScale` | validación y redondeo |
+| Rúbrica | `snapshot.rubric` | criterios/pesos |
+| Panel | `snapshot.judgePanel` | quórum/autorización |
+| Penalizaciones | `snapshot.penaltyDefinitions` + `snapshot.penaltyPolicy` | `minPenalty`/`maxPenalty`/signo |
+| Cupos | `snapshot.qualifyingSlots` | corte |
+| Regla | `snapshot.qualificationRule` | clasificación |
+| Ámbito | `snapshot.additionalMedalists` | premios |
+| Roster | `snapshot.officialRoster` | identidad/ausencia |
+| Tipo | `RoundResult.roundType` (S, firmado); `snapshot.roundType` solo validación | debate/resultado |
+| Agregación | `snapshot.aggregation` | descriptor del método efectivo |
 
-| Componente | Fuente | Se congela | Uso en resultado |
-|---|---|---|---|
-| Escala | `rulesetVersion.scoringScale` | sí | validación y redondeo |
-| Rúbrica | `rulesetVersion.rubricId` o sintética | sí | criterios y pesos |
-| Panel | ronda o modalidad al abrir | sí | quórum y autorización |
-| Penalizaciones | catálogo + política | **sí (3J)** | deducción y mínimo |
-| `minPenalty` / `maxPenalty` | política del reglamento | **sí (3J)** | validación server-side |
-| Cupos | `qualifyingSlots` | sí | corte |
-| Regla de corte | `qualificationRule` | sí | clasificación |
-| Ámbito de premios | `additionalMedalists` | sí | podio/reconocimientos |
-| Tipo efectivo | `resolveEffectiveRoundType` | sí | debate/resultado |
-| Método de agregación | descriptor del motor | **sí (3J)** | solo documentación; no se activa |
-
-### 11.2 Penalizaciones
-
-1. El catálogo congelado contiene solo definiciones vigentes al abrir.
-2. `minPenalty` se toma de la política congelada. Si no hay `penaltyPolicy` (ronda legacy),
-   se resuelve desde el `rulesetVersion` de la ronda; si tampoco existe, cualquier operación
-   que aplique penalización se rechaza con `400 penalty_policy_unavailable`. **No** se usa el
-   fallback histórico de `0.30` ni el `0` del cliente.
-3. `maxPenalty` se valida contra la misma política resuelta, no contra configuración viva.
-4. El signo y el método de deducción se leen de la política resuelta.
-5. Cambiar el catálogo global después de la apertura no altera la ronda.
-6. Un único resolver compartido (`resolvePenaltyPolicy(round, snapshot, rulesetVersion)`)
-   alimenta servidor y cliente; una divergencia es un fallo de paridad.
-
-### 11.3 Agregación
-
-`HG-3J-04B = DEFERRED` significa:
-
-- `criteriaAggregation` y `judgePanelAggregation` permanecen almacenados y validados, pero
-  **no** se convierten en lógica activa;
-- el artefacto registra el método **efectivo** realmente aplicado (media aritmética simple
-  mientras no se autorice otra cosa);
-- ninguna rama puede seleccionar un algoritmo dormido por presencia de configuración;
-- activar cualquiera de ellos exige una Human Gate nueva.
-
-### 11.4 Ámbito de premios
-
-Un único helper compartido resuelve `additionalMedalists` con la precedencia:
-
-```text
-snapshot.additionalMedalists
-  → roundSnapshots[roundId].additionalMedalists
-  → modalidad.additionalMedalists
-  → categoría.additionalMedalists
-  → 0
-```
-
-Servidor, exportación y cliente usan el mismo helper. Se prohíbe leer la configuración viva
-cuando existe snapshot. Sin snapshot, se declara `snapshot_absent` y se usa el fallback
-actual, visible en la UI.
-
-### 11.5 Rúbrica y escala por ronda
-
-La rúbrica que valida una nota se resuelve **desde la ronda objetivo**:
-
-```text
-round.snapshot.rubric
-  → reglamento de la ronda (round.rulesetVersionId)
-  → rechazo 400 rubric_unavailable
-```
-
-La escala se resuelve con la misma disciplina:
-
-```text
-round.snapshot.scoringScale
-  → reglamento de la ronda (round.rulesetVersionId.scoringScale)
-  → rechazo 400 scoring_scale_unavailable
-```
-
-Nunca se toma la rúbrica ni la escala de otra ronda de la misma modalidad ni «la primera
-ronda». La función actual que recorre rondas por `modalityId`
-(`src/types/scoring.ts`, `getEffectiveScoringScale`) se sustituye por este resolver; un
-fallback a una ronda hermana es el defecto DJ-05 y debe fallar la prueba.
+- `minPenalty`/`maxPenalty` se resuelven desde el snapshot; si falta, desde el reglamento de
+  la ronda; si tampoco existe, `400 penalty_policy_unavailable`. No hay fallback `0.30`/`0`.
+- `criteriaAggregation` y `judgePanelAggregation` permanecen inertes (`HG-3J-04B`).
+- Un único helper resuelve `additionalMedalists` con precedencia snapshot → mapa → modalidad
+  → categoría → 0.
+- La rúbrica y la escala se resuelven solo desde la ronda objetivo; nunca desde otra ronda de
+  la modalidad.
 
 ---
 
 ## 12. Server Enforcement
 
-### 12.1 Escala
+- `scaleMin`/`scaleMax`: validación server-side contra el snapshot; `400 score_out_of_scale`.
+- `stepIncrements`: `400 score_step_invalid`.
+- `minPenalty`/`maxPenalty`: `400 penalty_out_of_range`; sin política,
+  `400 penalty_policy_unavailable`.
+- Redondeo: una sola política (simétrica, `precisionDecimals`); servidor autoritativo;
+  cliente solo muestra.
+- `expectedRevision` por nota; `expectedRoundVersion` por ronda; `stateVersion` global.
+- `isResultFinal` gobierna mutaciones; `isResultAuthoritative` gobierna lectura.
 
-- `scaleMin` y `scaleMax` se validan en el servidor contra la escala congelada.
-- Una nota fuera de escala se rechaza con `400 score_out_of_scale`; no se recorta en
-  silencio.
-- Un paso (`stepIncrements`) inválido se rechaza con `400 score_step_invalid`.
-- La validación no depende del cliente. El cliente usa el mismo resolver y la misma
-  comparación; una divergencia es un fallo de paridad.
-
-### 12.2 Penalizaciones
-
-- `minPenalty` y `maxPenalty` de la política resuelta son la autoridad.
-- Una penalización por debajo del mínimo o por encima del máximo se rechaza con
-  `400 penalty_out_of_range`.
-- La ausencia de política aplicable es `400 penalty_policy_unavailable`.
-- `POST /api/scores` y las correcciones usan el mismo resolver; no hay un mínimo por defecto
-  ni en servidor ni en cliente.
-
-### 12.3 Redondeo
-
-- Política única: redondeo simétrico al decimal configurado (`precisionDecimals`), con el
-  mismo tratamiento de epsilon en servidor y cliente.
-- El servidor es la autoridad: produce `finalNetScore`, totales y clasificación.
-- El cliente **no** redondea para un valor oficial; muestra el valor del servidor. Si
-  necesita una previsualización, usa la misma función compartida y se compara en pruebas.
-- Cambiar la política exige una decisión explícita y pruebas de paridad.
-
-### 12.4 Fronteras de rol
+Roles:
 
 | Operación | judge | admin | superadmin |
 |---|---|---|---|
 | Calificar su panel | sí | no | no |
-| Corregir nota | no | sí, con motivo | sí, con motivo |
-| Confirmar/revocar ausencia | no | sí, según estado | sí, según estado |
-| Crear/reemplazar participante | no | sí, según estado | sí, según estado |
+| Corregir nota | no | sí, motivo | sí, motivo |
+| Roster/ausencia | no | sí, si mutable | sí, si mutable |
 | Abrir/cerrar/publicar | no | sí | sí |
 | Reabrir | no | no | sí |
-| Forzar cierre | no | sí, con motivo | sí, con motivo |
-| Resolver empate | sí (panel) | no | no |
-| Reset/restore | no | no | sí |
-| Leer auditoría | no | sí | sí |
-| Leer resultado publicado | sí (su ronda) | sí | sí |
-
-### 12.5 Guardas de mutación
-
-Toda ruta que pueda alterar un resultado oficial debe:
-
-1. comprobar el estado de la ronda;
-2. exigir rol y pertenencia;
-3. exigir motivo cuando la operación lo requiera;
-4. emitir auditoría;
-5. devolver un código de máquina;
-6. persistir antes de responder éxito;
-7. no dejar estado parcial si falla.
+| Resolver empate | sí, panel | no | no |
+| Reset/restore/backfill | no | no | sí |
+| Auditoría | no | sí | sí |
 
 ---
 
-## 13. Legacy
+## 13. Legacy y `roundType`
 
-### 13.1 `resolveEffectiveRoundType()`
-
-Función conceptual única, pura y compartida:
+### 13.1 Dos resolvers, un solo valor firmado
 
 ```text
-resolveEffectiveRoundType({
-  round,
-  modality,
-  snapshot,
-  rounds
-}) → {
-  type: RoundType | null,
-  source: 'round' | 'legacy_modality' | 'snapshot' | 'none',
-  unambiguous: boolean,
-  reason?: 'missing' | 'conflict' | 'legacy_undetermined'
-}
+resolveMaterialRoundType({ roundType, modalityType })
+  → { type: roundType ?? modalityType ?? null, source: 'round'|'modality'|'none' }
 ```
 
-Precedencia:
+`S` es el valor material. En un artefacto nativo, `resultSignature` y
+`RoundResult.roundType` usan `S`; en un `legacy_backfill`, usan el tipo histórico del binding
+si existe (ADR-3J-023).
 
-1. Ronda moderna (no `legacyRoundKey`): `round.type` si está definido.
-2. Ronda legacy (`isLegacyDefaultRound`): `modality.roundType` si está definido →
-   `source: 'legacy_modality'`.
-3. Si `round.type` no está definido y existe `snapshot.roundType`, se usa el snapshot →
-   `source: 'snapshot'` (compatibilidad con snapshots antiguos).
-4. Si existe snapshot y `snapshot.roundType` difiere del tipo resuelto, el resultado es
-   `unambiguous: false` (`conflict`) para las rutas nuevas.
-5. Si no hay tipo determinable: `type: null`, `source: 'none'`, `unambiguous: false`.
-6. **Nunca** se devuelve `'final'` por defecto en la resolución.
+```text
+resolveEffectiveRoundType({ round, modality, snapshot, rounds })
+  → { type, source: 'round'|'legacy_modality'|'snapshot'|'none',
+      unambiguous, reason? }
+```
 
-#### 13.1.1 Implementación y estabilidad de firma
+`resolveEffectiveRoundType` solo gobierna autorizaciones y diagnóstico; **nunca** se usa para
+firmar, reconstruir, exportar ni calcular resultados.
 
-Hoy existen dos resoluciones distintas:
+### 13.2 Reglas
 
-- `resolveEffectiveRoundType` local y no exportada en `server.ts` (posiciónal, sin snapshot,
-  con fallback a `modality.roundType` para rondas modernas);
-- un segundo fallback en `src/utils/roundResults.ts` (`input.roundType ?? modality.roundType`).
+- Ronda moderna: `round.type` si válido; si no, `modality.roundType`; si no, `null`.
+- Ronda legacy: `modality.roundType` si válido; si no, `null` para el valor material.
+  `snapshot.roundType` solo puede informar `E` (diagnóstico/autorización); no cambia `S` ni la
+  firma. Un `S` nulo no puede publicar un artefacto nativo.
+- Nunca se asume `'final'` en el resolver.
+- `snapshot.roundType` es copia de `round.type`; no se reescribe con el fallback.
+- `RoundResult.roundType = S` para artefactos nativos; para `legacy_backfill` es el tipo del
+  `resultBinding.projection.roundType` si existe, o `S` si no. `roundTypeEffective` es el valor
+  firmado o `null`; nunca un valor distinto.
+- `roundTypeSource` describe la fuente del valor firmado: `'round'`, `'modality'`, `'binding'`
+  o `'none'`. `roundTypeUnambiguous = roundType !== null && E.unambiguous && E.type === roundType`.
+- Publicación nativa exige `S !== null`, `E.type === S`, `E.unambiguous === true` y, si el
+  snapshot tiene `roundType`, igualdad con `S`. Si no, `409 round_type_unresolved` o
+  `409 round_type_conflict`.
+- Backfill usa el `roundType` del binding 3I si existe; si no, `S`; marca `verified:false` y
+  no habilita publicación ni resolución. Si el valor firmado es `null`, guarda
+  `roundType:null`, `roundTypeSource:'none'`, `roundTypeUnambiguous:false`.
+- Reconstrucción: `reconstructRound(result)` usa `result.roundType` verbatim.
+- Una discrepancia de tipo es `round_type_conflict`; una firma que no reconstruye es
+  `result_integrity_violation`.
+- `isLegacyDefaultRound` no se modifica.
 
-3J exige **una** función pura compartida, exportada desde `src/services/`, y que ambos
-puntos la consuman. La extracción es parte del workstream, no de esta ejecución.
+### 13.3 Compatibilidad
 
-**Estabilidad de firma:** en 3J, `computeRoundMaterialProjection` sigue usando el
-`round.type` crudo, exactamente como 3I, para que ninguna firma existente cambie. El tipo
-efectivo se guarda **fuera** de la firma (`RoundResult.roundTypeEffective` /
-`roundTypeSource`). Cambiar el campo firmado `roundType` a un tipo resuelto invalidaría todos
-los bindings legacy y exige una Human Gate nueva; queda fuera de 3J.
-
-### 13.2 Efecto de `unambiguous: false`
-
-Las rutas nuevas de autoridad de resultado y deliberación fallan cerrado:
-
-- no se permite registrar resolución de empate;
-- no se permite publicar como resultado canónico;
-- no se etiqueta como final ni se incluye en actas oficiales;
-- se responde `409 round_type_unresolved` con `reason` y `roundId`.
-
-Las rutas legacy de lectura y el flujo 3F ya existente conservan su comportamiento hasta que
-el operador declare el tipo o se ejecute la migración autorizada.
-
-### 13.3 Prohibiciones
-
-- `isLegacyDefaultRound` **no se modifica**: decide el alcance de notas sin `roundId` y el
-  panel legacy. Cambiarlo rompería 3E/3F/3G.
-- No se migran datos en 3J.
-- No se reescriben resoluciones legacy.
-- No se inventa un binding retroactivo.
-- Una ronda legacy sin resolución y con empate sigue sin ser decidida por el sistema: indulto
-  o dispensa administrativa auditada, como en 3F/3I.
-
-### 13.4 Compatibilidad legacy del artefacto
-
-Un `RoundResult` nuevo debe tolerar:
-
-- rondas sin snapshot (`snapshotRef: null`) — solo si el flujo legacy lo permite;
-- `publicationHistory` ausente (se normaliza a `[]`);
-- resoluciones bajo clave legacy `${categoryId}_${modalityId}`;
-- notas sin `roundId` incluidas solo en la ronda legacy por defecto;
-- `roundType` desconocido (`type: null`, `source: 'none'`);
-- snapshots antiguos sin `roundType`, sin `penaltyPolicy` y sin roster.
-
-En esos casos el artefacto declara `provenance: 'legacy_backfill'` y `verified: false` (ver
-§19); no se presenta como equivalente a un artefacto nativo.
+Las firmas 3I existentes se conservan: el valor firmado siempre fue
+`round.type ?? modality.roundType`. No hay migración de datos.
 
 ---
 
 ## 14. Persistence
 
-### 14.1 Representación propuesta
-
-`RoundResult` se persiste como **clave superior opcional**:
+### 14.1 JSON
 
 ```text
-roundResults: Record<roundId, {
-  current: RoundResult,
-  history: RoundResult[]      // versiones anteriores, más vieja → más nueva
+roundResults?: Record<roundId, {
+  current: CanonicalRoundResult | null,
+  lastPublishedResultId: string,
+  history: CanonicalRoundResult[]
 }>
 ```
 
-Razones (ADR-3J-011):
+- Ausente ≠ `{}`: ausente = nunca hubo artefacto; `{}` = contenedor declarado vacío.
+- `migrateState` hace **pass-through**: si la clave está presente, la valida y la conserva;
+  si está ausente, **no** la sintetiza.
+- Claves de contenedor exactas: `current`, `lastPublishedResultId`, `history`. `active` se
+  rechaza.
+- `current` puede ser `null`; `lastPublishedResultId` siempre apunta al último publicado.
+- `history` es append-only, versiones contiguas 1..N, sin anidamiento.
+- Un contenedor `{current:null, lastPublishedResultId:'', history:[]}` es inválido:
+  contenedor existente exige al menos un artefacto.
+- `lastPublishedResultId` es obligatorio y no vacío dentro de un contenedor existente.
+- `raw_json` de cada artefacto es la autoridad del payload.
+- `JSON.stringify` sin reordenar; el orden de arrays es dato.
 
-- independencia de `qualifications` y de `rounds`;
-- historial append-only sin crear una segunda clave superior;
-- compatibilidad con el patrón de `qualifications` de 3F;
-- permite sustituir el puntero `current` sin perder el histórico.
+### 14.2 SQLite
 
-### 14.2 Impacto en JSON
+```sql
+CREATE TABLE IF NOT EXISTS round_results (
+  round_id        TEXT    NOT NULL COLLATE BINARY,
+  version         INTEGER NOT NULL,
+  slot            TEXT    NOT NULL,   -- 'current' | 'history'
+  status          TEXT    NOT NULL,   -- 'published' | 'superseded'
+  raw_json        TEXT    NOT NULL,
+  insertion_order INTEGER NOT NULL,
 
-- `SUPPORTED_STATE_KEYS` pasa de 26 a 27 claves cuando se implemente.
-- `migrateState` debe declarar la clave y **no** sintetizarla.
-- `getPublicState` debe decidir explícitamente qué recibe cada rol (§16); no puede
-  propagarse por el `...cleanState` genérico.
-- `emptyState()` y `AppDatabaseState` deben declarar la clave como opcional.
+  CONSTRAINT pk_round_results PRIMARY KEY (round_id, version),
+  CONSTRAINT ck_rr_round  CHECK (length(round_id) > 0 AND round_id NOT LIKE '%@%'),
+  CONSTRAINT ck_rr_version CHECK (version >= 1),
+  CONSTRAINT ck_rr_slot CHECK (slot IN ('current','history')),
+  CONSTRAINT ck_rr_status CHECK (status IN ('published','superseded')),
+  CONSTRAINT ck_rr_current_published CHECK (slot <> 'current' OR status = 'published'),
+  CONSTRAINT ck_rr_raw CHECK (json_valid(raw_json))
+) WITHOUT ROWID;
 
-### 14.3 Impacto en SQLite
+CREATE UNIQUE INDEX IF NOT EXISTS ux_rr_current
+  ON round_results (round_id) WHERE slot = 'current';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_rr_published
+  ON round_results (round_id) WHERE status = 'published';
+CREATE UNIQUE INDEX IF NOT EXISTS ux_rr_order
+  ON round_results (insertion_order);
+```
 
-Sin cutover (`HG-3J-08B = DEFERRED`):
+- Una fila por artefacto; `slot='current'` solo para `current`, `history` para el resto.
+- `current = null` tras reapertura: todas las filas del grupo son `slot='history'`; la de
+  mayor versión conserva `status='published'`.
+- Como máximo un `current` y un `published` por ronda (índice parcial + normalizador).
+- `PROYECTION_TABLES` incluye `round_results`; `state_layout` incluye `roundResults` solo si
+  la clave está presente.
+- Lectura: `ORDER BY insertion_order`; columnas contrastadas contra `raw_json`; discrepancia
+  ⇒ `SqliteProjectionError`.
+- `insertion_order` es un contador **global 0..N−1** asignado al reconstruir toda la
+  proyección desde el estado (nunca incremental). La tabla se vacía y se reinserta completa en
+  cada `persist()`/migración; el recorrido es `Object.keys(roundResults)` y, por ronda,
+  `history[0..N-2]` y luego `current`. Por eso el índice único global no colisiona.
+- `readCanonicalSnapshot` aplica `assertSupportedStateKeys`, `assertSupportedSchemaVersion` y
+  `normalizeRoundResults` antes de devolver el estado; un `user_version > 3` falla.
+- `raw_json` manda; las columnas son índices/constraints.
+- `exportLegacyRelationalState` aborta si existe `round_results` sin `state_layout`.
 
-- la clave `roundResults` se registra en `state_layout` y su tabla de proyección
-  `round_results` (`round_id`, `version`, `status`, `raw_json`, `insertion_order`) es
-  obligatoria; no se admite la alternativa «declarar la clave sin tabla», porque
-  `readRelationalProjection` y la verificación de fidelidad la necesitan;
-- `writeRelationalProjection` y `readRelationalProjection` cubren la clave;
-- `persist()` escribe blob y proyección en la misma transacción;
-- `migrateJsonToSqlite` verifica por igualdad profunda **antes** de escribir el blob;
-- `exportSqliteToJson` verifica la coherencia blob/proyección y mantiene el veto de la fuente
-  de verdad;
-- V-08/V-09 se conservan: una base migrada debe ser abrible; una base sin snapshot canónico
-  no se abre en runtime.
+### 14.3 Versionado
 
-### 14.4 Validación fail-closed
+| Marcador | Valor 3J |
+|---|---|
+| `schemaVersion` de aplicación | 3 (sin cambio) |
+| `state_snapshot.schema_version` | 1 (sin cambio) |
+| `snapshot_format_version` | `'1'` (sin cambio) |
+| `PRAGMA user_version` | 3 (2→3) |
+| `_metadata.sqlite_schema_version` | `'3'` |
 
-Se exige un normalizador puro `normalizeRoundResult()` aplicado en:
+Abrir una base con `user_version > 3` falla con `sqlite_base_not_runtime_schema`.
 
-1. lectura de estado (JSON y SQLite);
-2. proyección a SQLite;
-3. exportación;
-4. restauración;
-5. backfill.
+### 14.4 Normalizador
 
-Rechaza, sin reparar en silencio:
+`normalizeRoundResult()` / `normalizeRoundResults()` validan, no canonicalizan:
 
-- `ranking` no-array o entradas sin `participantId`/`rank`;
-- participantes duplicados o fuera del roster;
-- `materialSignature` vacía o de tipo distinto de string;
-- `version` no entero o no monótona;
-- `history` en el contenedor no-array, con anidamiento o con versiones no crecientes;
-- `status` desconocido;
-- `qualificationCut` malformado;
-- `debateTieGroups` malformado;
-- referencias a snapshots o resoluciones inexistentes.
+- ranking/cobertura/roster; `rank` entero o `null`; sin duplicados;
+- `status`, versiones contiguas, sucesión inmediata, un solo `published`;
+- `materialSignature` no vacía y reconstruible;
+- `qualificationCut`/`debateTieGroups` bien formados;
+- `snapshotRef`/`rosterRef` resolubles;
+- `tieResolution` existente y coherente;
+- `provenance`/`verified` coherentes;
+- ids sin separadores reservados de la firma (`| : + @ ^ ; , =`) para artefactos **nativos**;
+  un `legacy_backfill` puede conservar ids históricos con separadores y se marca
+  `verified:false`.
 
-También se exige `normalizeRoundSnapshot()` para los campos nuevos (`officialRoster`,
-`penaltyPolicy`, `aggregation`): un snapshot antiguo puede no tenerlos (se tolera), pero uno
-presente y malformado se rechaza. La normalización se aplica en los mismos cinco puntos.
+Se aplica en lectura JSON, proyección SQLite, export, restore, backfill y
+`readCanonicalSnapshot`. Un fallo es `state_shape_invalid` con ruta exacta, sin escritura.
 
-### 14.5 Errores de persistencia (DJ-14)
+### 14.5 Errores
 
-- Un fallo de escritura se responde `503 persistence_unavailable` con `code` y
-  `correlationId`.
-- El cuerpo **nunca** incluye ruta absoluta, stack, nombre de archivo del servidor ni detalle
-  interno.
-- El detalle completo se registra en el log del servidor.
-- El estado en memoria se revierte al último estado commiteado.
-- Un fallo de persistencia **no** puede reportarse como `400` de validación.
-
-### 14.6 Recuperación (DJ-15)
-
-- Arranque sin `server_db.json` en producción: **fail closed** con
-  `state_database_missing`. Solo un flag explícito de bootstrap (`ALLOW_EMPTY_BOOTSTRAP=true`)
-  permite arrancar vacío; exige auditoría y respaldo previo si existe algún archivo.
-- El arranque no sobrescribe un archivo existente que no pueda validar.
-- La restauración desde respaldo verifica: hash del respaldo, hash del destino escrito,
-  tamaño, parseo y validación de esquema. Si no coincide, responde error y conserva el estado
-  anterior.
-- El cliente distingue éxito real de fallo; no se muestra «restaurado» sin verificación.
-
-### 14.7 DJ-13 — ingesta de estado
-
-`migrateState` deja de coercionar en silencio:
-
-- clave **ausente** en un estado legacy: puede sintetizarse solo para las claves históricas
-  conocidas (comportamiento actual de migración V1→V2/V2→V3);
-- clave **presente pero malformada**: se rechaza con `state_shape_invalid` y la ruta exacta;
-- `auditLog` no-array **no** se convierte en `[]` (eso borra la auditoría);
-- `qualifications` no-objeto **no** se convierte en `{}`;
-- `rounds`/`roundSnapshots`/`roundResults` malformados se rechazan;
-- el rechazo ocurre antes de cualquier escritura y sin crear respaldos parciales.
+Fallo de persistencia ⇒ `503 persistence_unavailable` + `code` + `correlationId`, sin ruta
+absoluta ni stack; rollback de memoria; la auditoría forma parte de la operación.
 
 ---
 
 ## 15. API
 
-### 15.1 Endpoints existentes que cambian
+### 15.1 Rutas y contratos
 
-| Endpoint | Cambio | Código de error |
+| Ruta | Actor | Éxito | Conflictos principales |
+|---|---|---|---|
+| `POST /api/scores` | judge panel | 200 nota | `score_finality`, `published_result_immutable`, `score_revision_conflict`, `score_out_of_scale`, `penalty_out_of_range` |
+| `POST /api/scores/absent` | judge panel | 200 | `score_finality`, `published_result_immutable`, `score_revision_conflict` |
+| `POST /api/scores/transfer` | admin/super | 200 | `score_finality`, `round_not_mutable` |
+| `PUT /api/scores/:id` | admin/super | 200 | `published_result_immutable`, `score_finality`, `score_revision_conflict` |
+| `POST /api/scores/administrative-correction` | admin/super | 200 | ídem |
+| `DELETE /api/scores/:id` | superadmin | 200 | `score_finality` |
+| `POST /api/dancers` | admin/super | 200 | `roster_frozen`, `roster_content_conflict`, `dancer_invalid` |
+| `DELETE /api/dancers/:id` | admin/super | 200 | `roster_frozen`, `score_finality` |
+| `POST /api/dancers/batch-import` | admin/super | 200 | `roster_frozen`, `dancer_invalid` |
+| `POST /api/dancers/:id/official-absence` | admin/super | 200 | `roster_frozen`, `absence_revision_conflict`, `invalid_absence_payload` |
+| `POST /api/podium/vote` | judge panel | 200 | `round_not_mutable` |
+| `POST /api/podium/clear-alerts` | admin/super | 200 | — |
+| `POST /api/podium/tie-resolution` | judge panel | 200 | `round_not_mutable`, `tie_resolution_invalid`, `round_type_conflict` |
+| `POST /api/rounds/:id/open` | admin/super | 200 | `round_not_mutable`, `round_version_conflict` |
+| `POST /api/rounds/:id/close` | admin/super | 200 | `round_deliberation_required`, `quorum_not_satisfied` |
+| `POST /api/rounds/:id/finalize` | admin/super | 200 con `result` | `round_deliberation_required`, `round_type_unresolved`, `round_type_conflict`, `result_integrity_violation` |
+| `POST /api/rounds` | admin/super | 201 | `round_type_unresolved` |
+| `POST /api/rounds/:id/reopen` | superadmin | 200 | `round_not_mutable`, `round_version_conflict` |
+| `PUT /api/rounds/:id` | admin/super | 200 | `round_not_mutable`, `round_version_conflict` |
+| `DELETE /api/rounds/:id` | admin/super | 200 | `round_not_mutable`, `round_content_conflict` |
+| `POST /api/rounds/:id/ready` | admin/super | 200 | `round_not_mutable`, `round_version_conflict` |
+| `POST /api/rounds/:id/draft` | admin/super | 200 | `round_not_mutable`, `round_version_conflict` |
+| `PUT /api/rounds/:id/panel` | admin/super | 200 | `round_not_mutable`, `round_version_conflict` |
+| `POST /api/rounds/:id/panel/lock` | admin/super | 200 | `round_not_mutable`, `round_version_conflict` |
+| `PUT /api/rounds/:id/quorum` | admin/super | 200 | `round_not_mutable`, `round_version_conflict` |
+| `POST /api/rounds/:id/emergency-quorum-override` | admin/super | 200 | `round_deliberation_required`, `round_not_mutable`, `override_reason_required` |
+| `PUT /api/competition` | admin/super | 200 | `round_not_mutable` |
+| `PUT /api/categories` | admin/super | 200 | `round_not_mutable` |
+| `PUT /api/criteria` | admin/super | 200 | `round_not_mutable` |
+| `POST /api/rubrics`; `PUT/DELETE /api/rubrics/:id`; `POST /api/rubrics/:id/clone`; `POST /api/rubrics/:id/lock`; `POST /api/rubrics/:rubricId/criteria`; `PUT/DELETE /api/rubrics/:rubricId/criteria/:criterionId`; `POST /api/rubrics/:rubricId/criteria/:criterionId/activate`; `POST /api/rubrics/:rubricId/criteria/:criterionId/deactivate`; `PUT /api/rubrics/:rubricId/criteria/reorder`; `PUT /api/rubrics/:rubricId/criteria-order` | admin/super | 200 | `round_not_mutable`, `validation_failed` |
+| `POST /api/penalties`; `PUT/DELETE /api/penalties/:id`; `POST /api/penalties/:id/activate`; `POST /api/penalties/:id/deactivate`; `POST /api/penalties/:id/archive`; `PUT /api/penalties/reorder` | admin/super | 200 | `round_not_mutable`, `validation_failed` |
+| `POST /api/competitions`; `PUT/DELETE /api/competitions/:id`; `POST /api/competitions/:id/deactivate`; `POST /api/competitions/:competitionId/editions`; `PUT/DELETE /api/editions/:id`; `POST /api/editions/:id/activate`; `POST /api/editions/:id/deactivate`; `POST /api/editions/:id/archive`; `POST /api/competitions/:competitionId/rulesets`; `PUT/DELETE /api/rulesets/:id`; `POST /api/rulesets/:id/archive`; `POST /api/rulesets/:rulesetId/versions`; `PUT/DELETE /api/ruleset-versions/:id`; `POST /api/ruleset-versions/:id/activate`; `POST /api/ruleset-versions/:id/lock`; `POST /api/ruleset-versions/:id/clone`; `POST /api/ruleset-versions/:id/archive` | admin/super | 200 | `round_not_mutable`, `validation_failed` |
+| `POST /api/users`, `PUT /api/users` | superadmin | 200 | `validation_failed`, `state_shape_invalid` |
+| `POST /api/judge/presence` | judge panel | 200 | `round_not_mutable`, `judge_not_in_panel` |
+| `POST /api/debate/messages` | judge/admin/super | 200 | `round_not_mutable` |
+| `/api/scores/review-requests` (POST, resolve) | judge/admin | 200 | `round_not_mutable` |
+| `GET /api/admin/export` | admin/super | 200 manifiesto | — |
+| `GET /api/rounds/:id/result` | auth/panel | 200 | `404 result_not_available`, `409 result_integrity_violation` |
+| `GET /api/rounds/:id/qualification` | admin/super; judge panel | 200 (admin `historical:true` si no publicada; judge solo publicada) | 403 `forbidden_role`/`judge_not_in_panel` |
+| `POST /api/admin/reset` | superadmin | 200 | `reset_finality`, `reset_reason_required` |
+| `POST /api/admin/restore` | superadmin | 200 | `reset_finality`, `state_shape_invalid`, `persistence_unavailable` |
+| `POST /api/admin/round-results/backfill` | superadmin | 200 | `state_shape_invalid`, `persistence_unavailable` |
+| `GET /api/state` | auth | 200 `JudgeStateDTO`/admin | — |
+| `GET /api/audit` | admin/super | 200 | — |
+
+### 15.1.1 Payloads de las rutas 3J
+
+| Ruta | Request | Respuesta 200 |
 |---|---|---|
-| `POST /api/rounds/:id/finalize` | Crea `RoundResult` al publicar; guarda de tipo y firma | `409 round_deliberation_required`, `409 round_type_unresolved` |
-| `POST /api/rounds/:id/reopen` | Marca el artefacto vigente como histórico | `409 round_version_conflict` |
-| `POST /api/scores` | Valida escala y política de penalización resueltas por ronda | `400 score_out_of_scale`, `400 score_step_invalid`, `400 penalty_out_of_range`, `400 penalty_policy_unavailable` |
-| `PUT /api/scores/:id` | Guarda de finalidad | `409 published_result_immutable` |
-| `POST /api/scores/administrative-correction` | Guarda de finalidad | `409 published_result_immutable` |
-| `POST /api/scores/absent` | Guarda de finalidad | `409 score_finality`, `409 published_result_immutable` |
-| `POST /api/dancers/:id/official-absence` | Congelado desde `open`; auditoría de revocación | `409 roster_frozen` |
-| `POST /api/dancers` | Guarda de roster + auditoría | `409 roster_frozen` |
-| `POST /api/admin/reset` | Guarda y auditoría ya ratificadas | `409 reset_finality` |
-| `POST /api/admin/restore` | Guarda de finalidad + validación + `admin_restore` | `409 reset_finality`, `503 persistence_unavailable` |
-| `GET /api/state` | Filtrado por rol de resultado y notas | — |
-| `GET /api/audit` | Sin cambio de acceso | — |
+| `POST /api/scores` | `{dancerId, roundId?, criteriaScores, penalty, penaltyDefinitionId?, reason?, idempotencyKey?, expectedRevision?}` | `{score, version, idempotent?}` |
+| `POST /api/scores/absent` | `{dancerId, roundId?, criteriaIds, reason?, idempotencyKey?, expectedRevision?}` | `{score, version}` |
+| `POST /api/scores/transfer` | `{scoreId, targetDancerId, reason, expectedRoundVersion}` | `{score, version}` |
+| `PUT /api/scores/:id` | `{criteriaScores?, penalty?, penaltyDefinitionId?, didNotShow?, reason, expectedRevision}` | `{score, version}` |
+| `POST /api/scores/administrative-correction` | `{dancerId, roundId, judgeId, criteriaScores?, penalty?, didNotShow?, reason, expectedRevision}` | `{score, version}` |
+| `DELETE /api/scores/:id` | `{expectedRoundVersion}` | `{success:true, version}` |
+| `POST /api/dancers` | `{id?, name, categoryId, modalityId, bibNumber?, studioOrCountry?, expectedStateVersion}` | `{dancer, version}` |
+| `DELETE /api/dancers/:id` | `{expectedStateVersion}` | `{success:true, version}` |
+| `POST /api/dancers/batch-import` | `{rows[], mode:'create'|'update', expectedStateVersion}` | `{created, updated, ignored, version}` |
+| `POST /api/dancers/:id/official-absence` | `{confirmed:boolean, scope:'edition'|'round', roundId?, reason, expectedRevision?}` | `{changed, absence, appliesToRoundIds, version}` |
+| `POST /api/podium/vote` | `{roundId?, roundKey, approved:boolean, notes?}` | `{vote, version}` |
+| `POST /api/podium/clear-alerts` | `{voteIds:string[]}` | `{dismissed, version}` |
+| `POST /api/podium/tie-resolution` | `{roundId, expectedResolvedAt?, method, resolvedRanking[], justificationNotes}` | `{resolution, version}` |
+| `POST /api/rounds` | `{modalityId, categoryId?, name, type, sequenceOrder?, qualifyingSlots?, judgePanel?}` | `{round, version}` |
+| `PUT /api/rounds/:id` | `{name?, sequenceOrder?, qualifyingSlots?, metadata?, expectedRoundVersion}` | `{round, version}` |
+| `DELETE /api/rounds/:id` | `{expectedRoundVersion}` | `{success, version}` |
+| `POST /api/rounds/:id/open` | `{expectedRoundVersion}` | `{round, snapshot, version}` |
+| `POST /api/rounds/:id/close` | `{expectedRoundVersion, forceClose?, reason?}` | `{round, version}` |
+| `POST /api/rounds/:id/ready` | `{expectedRoundVersion}` | `{round, version}` |
+| `POST /api/rounds/:id/draft` | `{expectedRoundVersion}` | `{round, version}` |
+| `PUT /api/rounds/:id/panel` | `{assignedJudgeIds, quorum?, headJudgeId?, authorizedPenaltyJudgeIds?, expectedRoundVersion}` | `{panel, version}` |
+| `POST /api/rounds/:id/panel/lock` | `{expectedRoundVersion}` | `{panel, version}` |
+| `PUT /api/rounds/:id/quorum` | `{quorum, expectedRoundVersion}` | `{quorum, version}` |
+| `POST /api/rounds/:id/emergency-quorum-override` | `{reason, expectedRoundVersion}` | `{round, quorumResult, version}` |
+| `POST /api/rounds/:id/finalize` | `{expectedRoundVersion, reason?}` | `{result, version}` |
+| `POST /api/rounds/:id/reopen` | `{expectedRoundVersion, reason}` | `{round, previousResultId?, version}` |
+| `GET /api/rounds/:id/result` | — | §15.2 (admin recibe `resultHistory` siempre) |
+| `POST /api/admin/reset` | `{keepConfig:boolean, forceReset?:boolean, reason?, expectedStateVersion}` | `{removed, preserved, affectedRounds}` |
+| `POST /api/admin/restore` | `{...estado, forceReset?:boolean, reason?, expectedStateVersion}` | `{restored, version, preservedResults}` |
+| `POST /api/admin/round-results/backfill` | `{dryRun:boolean, roundIds?:string[], reason, expectedStateVersion}` | `{candidates, conflicts, integrityViolations, unresolved}` |
+| `GET /api/admin/export` | `?roundIds=` | manifiesto §15.5 |
+| Rutas de configuración (rúbricas, penalizaciones, competencias, ediciones, reglamentos, usuarios, presencia, debate, revisión) | Su payload actual + `expectedStateVersion` | `{..., version}` |
 
-### 15.2 Endpoint nuevo de lectura
+`expectedRevision` y `expectedResolvedAt` son opcionales solo en la primera escritura; en
+actualizaciones son obligatorios. `expectedStateVersion` es obligatorio en M07–M09 y
+M27–M37; M10 usa `expectedRevision`.
 
-```text
-GET /api/rounds/:id/result
+Campos desconocidos se rechazan con `validation_failed` salvo los que el contrato marque
+explícitamente como ignorados (`officialAbsence` en `POST /api/dancers`).
+
+### 15.2 `GET /api/rounds/:id/result`
+
+Precedencia: 401 → 404 ronda → 403 juez fuera de panel → no publicado 404
+`result_not_available` → published sin artefacto 404 `legacy:true` → published con artefacto
+`verified:false` 404 `legacy:true` (`reason:'artifact_unverified'`) → integridad inválida 409
+admin / 404 juez → 200.
+
+200:
+
+```json
+{ "authoritative": true, "roundId", "roundStatus", "result", "resultId",
+  "resultVersion", "publicationId", "publishedAt", "lastPublishedResultId",
+  "resultHistory" }
 ```
 
-- `published`: devuelve `RoundResult` vigente (vista por rol).
-- `closed`/`scoring`/`draft`: `404 result_not_available` (no hay resultado canónico).
-- juez: solo si pertenece al panel y la ronda está publicada; recibe ranking agregado y su
-  propia posición, sin notas ajenas.
-- admin/superadmin: artefacto completo, incluido histórico y provenance.
-- nunca recalcula desde `scores`.
+- Juez: `result` con la lista cerrada de §16.1; sin `resultId`, `publicationId`,
+  `materialSignature`, `integrity`, `provenance`, `verified`, `history`, `resultHistory`.
+- Admin: artefacto completo + `resultHistory`.
+- 404 de no publicado: `{code:'result_not_available', reason:'not_published', current:null}`;
+  admin incluye `resultHistory` y `lastPublishedResultId`; juez no.
+- Published sin artefacto: `reason:'artifact_missing', legacy:true`.
+- Published con artefacto `verified:false`: `reason:'artifact_unverified', legacy:true`.
+- 401: `{code:'unauthorized'}`.
+- 403: `{code:'forbidden_role'|'judge_not_in_panel', conflict:{scope:'panel', roundId}}`.
+- 409 integridad: `{code:'result_integrity_violation', conflict:{scope:'integrity',
+  roundId}, details:{reason}}`; `details` solo admin; juez recibe
+  `{code:'result_integrity_violation', conflict:{scope:'integrity', roundId}}`.
 
-### 15.3 Backfill explícito (migración asistida)
-
-```text
-POST /api/admin/round-results/backfill   (superadmin)
-  body: { dryRun: boolean, roundIds?: string[], reason: string }
-```
-
-- `dryRun: true` devuelve qué rondas publicadas no tienen artefacto, qué firmas se
-  generarían y qué divergencias se detectarían; no escribe.
-- `dryRun: false` exige motivo ≥ 10, respaldo verificado y auditoría; crea artefactos
-  `provenance: 'legacy_backfill'`, `verified: false`, sin presentarlos como publicados
-  originalmente.
-- Nunca se ejecuta automáticamente al arrancar.
-
-### 15.4 Códigos de conflicto (DJ-16)
-
-Todo error de conflicto lleva `code` estable y `conflict.scope` cuando aplica. El cliente no
-infiere el estado desde la prosa. Tabla mínima:
-
-```text
-round_version_conflict          round_deliberation_required
-round_not_mutable               round_type_unresolved
-published_result_immutable      roster_frozen
-score_finality                  reset_finality
-persistence_unavailable         state_database_missing
-state_shape_invalid             result_not_available
-result_integrity_violation      tie_resolution_invalid
-score_out_of_scale              score_step_invalid
-penalty_out_of_range            penalty_policy_unavailable
-rubric_unavailable              scoring_scale_unavailable
-```
-
-Un `400` de validación también lleva `code`; un `409` sin `code` es un defecto de contrato.
-No se introduce la clase `422`: el contrato existente del servidor usa `400` para validación
-y `409` para conflicto de estado.
-
-### 15.5 Exportación (DJ-08)
-
-El acta exportada:
-
-- incluye solo rondas `published` con `RoundResult` válido;
-- lleva manifiesto:
+Vista exacta de `result` para juez:
 
 ```text
 {
-  schemaVersion: 3,
-  generatedAt,
-  appVersion,
-  publishedOnly: true,
-  rounds: [{ roundId, resultId, materialSignature, contentHash }],
-  contentHash
+  roundId, version, publishedAt, roundType,
+  ranking[{participantId, participantName, rank, tied, didNotShow,
+           finalNetScore, judgeCount, isPodium, isRecognition, isQualified}],
+  awarded[{participantId, rank, tied, didNotShow}],
+  qualificationCut{slots, qualifiedParticipantIds, tieAtCut},
+  tieResolution?{key, resolvedAt, statusAtPublication, appliedAtPublication}
 }
 ```
 
-- `contentHash` es SHA-256 de la serialización canónica del contenido;
-- el receptor verifica **integridad interna**: recomputa el hash y confirma que cada firma
-  corresponde a las entradas firmadas del artefacto. No verifica por sí solo que el ranking
-  se derive de las notas de los jueces; esa reproducibilidad exige los datos de origen y se
-  audita aparte. El manifiesto lo declara (`verificationScope: 'artifact_integrity'`);
-- una ronda no publicada se excluye y se informa en el manifiesto (`excluded`), nunca se
-  incluye como si fuera oficial;
-- una divergencia de integridad bloquea la exportación.
+### 15.3 Backfill
+
+`POST /api/admin/round-results/backfill` con `{dryRun, roundIds?, reason}`. `dryRun` informa
+candidatos, conflictos, violaciones y firmas. La ejecución exige motivo ≥10, respaldo y
+auditoría; crea `version:1`, `history:[]`, `current:v1`, `lastPublishedResultId:v1`,
+`provenance:'legacy_backfill'`, `verified:false`. No sobrescribe contenedores existentes; no se
+ejecuta al arrancar. Como `verified:false`, `isResultAuthoritative` es falso: `GET /result`
+responde `404 legacy:true` y la exportación lo etiqueta, aunque el artefacto exista.
+
+### 15.4 Códigos
+
+| HTTP | Código | Scope | Uso |
+|---|---|---|---|
+| 400 | `validation_failed` | — | forma de payload |
+| 400 | `invalid_json` | — | body no JSON |
+| 413 | `payload_too_large` | — | body excedido |
+| 400 | `dancer_invalid` | roster | participante malformado |
+| 400 | `invalid_absence_payload` | roster | ausencia malformada |
+| 400 | `score_out_of_scale` | score | fuera de escala |
+| 400 | `score_step_invalid` | score | paso inválido |
+| 400 | `penalty_out_of_range` | penalty_policy | fuera de rango |
+| 400 | `penalty_policy_unavailable` | penalty_policy | sin política |
+| 400 | `rubric_unavailable` | rubric | sin rúbrica |
+| 400 | `scoring_scale_unavailable` | scoring_scale | sin escala |
+| 400 | `round_type_unresolved` | round_type | tipo no determinable |
+| 400 | `reason_required` | — | motivo faltante |
+| 400 | `expected_version_invalid` | round_version | token inválido |
+| 400 | `idempotency_payload_mismatch` | idempotency | misma clave, distinto payload |
+| 400 | `override_reason_required` | round_status | cierre forzado sin motivo |
+| 401 | `unauthorized` | — | sin sesión |
+| 403 | `forbidden_role` | — | rol |
+| 403 | `judge_not_in_panel` | panel | panel |
+| 403 | `participant_outside_round` | roster | ámbito |
+| 404 | `round_not_found` | round_status | ronda |
+| 404 | `participant_not_found` | roster | participante |
+| 404 | `result_not_available` | not_available | sin artefacto |
+| 409 | `round_version_conflict` | round_version | token obsoleto |
+| 409 | `round_not_mutable` | round_status | estado |
+| 409 | `round_deliberation_required` | round_deliberation | empate |
+| 409 | `quorum_not_satisfied` | quorum | quórum |
+| 409 | `score_finality` | score_finality | deliberating/closed |
+| 409 | `published_result_immutable` | published_result | published |
+| 409 | `score_revision_conflict` | score_revision | revisión |
+| 409 | `score_missing` | score_missing | revisión sobre nota ausente |
+| 409 | `round_content_conflict` | round_content | notas bloquean borrado |
+| 409 | `roster_frozen` | roster_frozen | roster congelado |
+| 409 | `roster_content_conflict` | roster_content | identidad |
+| 409 | `absence_revision_conflict` | absence_revision | revisión de ausencia |
+| 409 | `tie_resolution_invalid` | tie_resolution | cobertura |
+| 409 | `round_type_conflict` | round_type | tipos discrepan |
+| 409 | `result_integrity_violation` | integrity | firma/artefacto |
+| 409 | `reset_finality` | reset_finality | finalidad |
+| 409 | `state_shape_invalid` | state_shape | import |
+| 503 | `persistence_unavailable` | persistence | escritura |
+| 503 | `state_database_missing` | persistence | arranque |
+| 500 | `internal_error` | — | fallback no clasificado |
+
+Todo 409/400 de estas rutas lleva `code` y, cuando aplica, `conflict.scope`. Los fallbacks
+`respondWithRoundError` e `apiErrorHandler` deben emitir `500 internal_error` con código; no
+se permite un 409 sin código ni un estado inferido de prosa. Se elimina
+`getDomainErrorStatus` como fuente de status.
+
+### 15.4.1 Matriz ruta → condición
+
+| Ruta | Condición | HTTP/code | Scope | `conflict` fields |
+|---|---|---|---|---|
+| `PUT /api/scores/:id` | ronda published | 409 `published_result_immutable` | `published_result` | roundId, resultId, roundStatus |
+| `PUT /api/scores/:id` | ronda deliberating/closed | 409 `score_finality` | `score_finality` | roundId, roundStatus |
+| `PUT /api/scores/:id` | revisión obsoleta | 409 `score_revision_conflict` | `score_revision` | expectedRevision, currentRevision |
+| `POST /api/scores` | nota fuera de escala | 400 `score_out_of_scale` | `score` | criterionId, min, max, value |
+| `POST /api/scores` | revisión sobre nota ausente | 409 `score_missing` | `score_missing` | expectedRevision |
+| `POST /api/scores` | paso inválido | 400 `score_step_invalid` | `score` | criterionId, step, value |
+| `POST /api/scores` | ronda deliberating/closed | 409 `score_finality` | `score_finality` | roundId, roundStatus |
+| `POST /api/scores` | revisión obsoleta | 409 `score_revision_conflict` | `score_revision` | expectedRevision, currentRevision |
+| `POST /api/scores/absent` | revisión obsoleta | 409 `score_revision_conflict` | `score_revision` | expectedRevision, currentRevision |
+| `POST /api/scores/administrative-correction` | ronda published | 409 `published_result_immutable` | `published_result` | roundId, resultId |
+| `DELETE /api/scores/:id` | deliberating/closed/published | 409 `score_finality` | `score_finality` | roundId, roundStatus |
+| `POST /api/dancers` | payload inválido | 400 `dancer_invalid` | `roster` | fields |
+| `DELETE /api/dancers/:id` | notas en ronda final | 409 `score_finality` | `score_finality` | roundId, scoreIds |
+| `POST /api/dancers/:id/official-absence` | payload inválido | 400 `invalid_absence_payload` | `roster` | fields |
+| `POST /api/scores` | ronda published | 409 `published_result_immutable` | `published_result` | roundId, resultId |
+| `POST /api/scores/absent` | ronda published | 409 `published_result_immutable` | `published_result` | roundId, resultId |
+| `POST /api/scores/absent` | ronda deliberating/closed | 409 `score_finality` | `score_finality` | roundId, roundStatus |
+| `POST /api/scores/transfer` | origen/destino no mutable | 409 `score_finality` | `score_finality` | sourceRoundId, targetRoundId |
+| `POST /api/dancers` | participante protegido | 409 `roster_frozen` | `roster_frozen` | participantId, changedFields, rounds |
+| `DELETE /api/dancers/:id` | participante protegido | 409 `roster_frozen` | `roster_frozen` | participantId, rounds |
+| `POST /api/dancers/batch-import` | fila protegida | 409 `roster_frozen` | `roster_frozen` | participantIds, rounds |
+| `POST /api/dancers/:id/official-absence` | ámbito congelado | 409 `roster_frozen` | `roster_frozen` | participantId, declaredScope, rounds |
+| `POST /api/dancers/:id/official-absence` | revisión obsoleta | 409 `absence_revision_conflict` | `absence_revision` | expectedRevision, currentRevision |
+| `POST /api/podium/vote` | ronda published | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/podium/clear-alerts` | voteIds inválidos | 400 `validation_failed` | — | fields |
+| `POST /api/rounds` | tipo no determinable | 400 `round_type_unresolved` | `round_type` | modalityId, reason |
+| `POST /api/rounds` | payload inválido | 400 `validation_failed` | — | fields |
+| `POST /api/rounds/:id/open` | estado no mutable | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/close` | quórum insuficiente | 409 `quorum_not_satisfied` | `quorum` | roundId, required, evaluated |
+| `POST /api/rounds/:id/ready` | estado no draft | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/draft` | estado no ready | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `PUT /api/rounds/:id` | estado no editable | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `DELETE /api/rounds/:id` | con notas | 409 `round_content_conflict` | `round_content` | roundId, scoreIds |
+| `PUT /api/rounds/:id/panel` | panel bloqueado | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/panel/lock` | estado no mutable | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `PUT /api/rounds/:id/quorum` | panel bloqueado | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/emergency-quorum-override` | sin motivo | 400 `override_reason_required` | `round_status` | minLength |
+| `POST /api/admin/reset` | deja publicada sin notas | 409 `reset_finality` | `reset_finality` | affectedRounds |
+| `POST /api/admin/round-results/backfill` | artefacto inválido | 409 `state_shape_invalid` | `state_shape` | path |
+| `GET /api/rounds/:id/qualification` | juez no publicado/fuera de panel | 403 `forbidden_role`/`judge_not_in_panel` | `panel` | roundId |
+| `GET /api/rounds/:id/qualification` | juez en ronda publicada `verified:false` | 403 `forbidden_role` | `panel` | roundId |
+| `PUT /api/competition`; `PUT /api/categories`; `PUT /api/criteria`; rutas de rúbricas/penalizaciones/competencias | ronda congelada afectada | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/users`; `PUT /api/users` | payload inválido | 400 `validation_failed` | — | fields |
+| `POST /api/judge/presence` | fuera de panel | 403 `judge_not_in_panel` | `panel` | roundId |
+| `POST /api/debate/messages` | ronda no mutable | 409 `round_not_mutable` | `round_status` | roundId |
+| `POST /api/scores/review-requests` | ronda no mutable | 409 `round_not_mutable` | `round_status` | roundId |
+| `POST /api/scores` | penalización fuera de rango | 400 `penalty_out_of_range` | `penalty_policy` | minPenalty, maxPenalty, value |
+| `POST /api/scores` | ronda published | 409 `published_result_immutable` | `published_result` | roundId, resultId |
+| `POST /api/scores/absent` | ronda published | 409 `published_result_immutable` | `published_result` | roundId, resultId |
+| `POST /api/scores/absent` | deliberating/closed | 409 `score_finality` | `score_finality` | roundId, roundStatus |
+| `POST /api/scores/transfer` | origen/destino no mutable | 409 `score_finality` | `score_finality` | sourceRoundId, targetRoundId, status |
+| `POST /api/dancers` | participante protegido | 409 `roster_frozen` | `roster_frozen` | participantId, changedFields, rounds |
+| `POST /api/dancers` | identidad cambiada | 409 `roster_content_conflict` | `roster_content` | participantId, changedFields |
+| `DELETE /api/dancers/:id` | participante protegido | 409 `roster_frozen` | `roster_frozen` | participantId, rounds |
+| `POST /api/dancers/batch-import` | cualquier fila protegida | 409 `roster_frozen` | `roster_frozen` | participantIds, rounds |
+| `POST /api/dancers/:id/official-absence` | ámbito toca roster congelado | 409 `roster_frozen` | `roster_frozen` | participantId, declaredScope, rounds |
+| `POST /api/scores/transfer` | origen/destino published | 409 `round_not_mutable` | `round_status` | sourceRoundId, targetRoundId |
+| `POST /api/scores/transfer` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `DELETE /api/scores/:id` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `DELETE /api/rounds/:id` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `POST /api/rounds/:id/close` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `POST /api/rounds/:id/finalize` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `POST /api/rounds/:id/emergency-quorum-override` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `POST /api/scores/administrative-correction` | deliberating/closed | 409 `score_finality` | `score_finality` | roundId, roundStatus |
+| `POST /api/scores/administrative-correction` | revisión obsoleta | 409 `score_revision_conflict` | `score_revision` | expectedRevision, currentRevision |
+| `POST /api/dancers/batch-import` | payload inválido | 400 `dancer_invalid` | `roster` | row, fields |
+| `POST /api/podium/tie-resolution` | tipo contradictorio | 409 `round_type_conflict` | `round_type` | roundId, materialType, effectiveType |
+| `PUT /api/rounds/:id` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `DELETE /api/rounds/:id` | estado no draft/ready | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/open` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `POST /api/rounds/:id/open` | roster ya congelado | 409 `roster_frozen` | `roster_frozen` | roundId |
+| `POST /api/rounds/:id/close` | empate sin resolución | 409 `round_deliberation_required` | `round_deliberation` | roundId, reason |
+| `POST /api/rounds/:id/close` | estado no mutable | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/finalize` | tipo no determinable | 409 `round_type_unresolved` | `round_type` | roundId, reason |
+| `POST /api/rounds/:id/reopen` | estado no reabrible | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/emergency-quorum-override` | empate sin resolución | 409 `round_deliberation_required` | `round_deliberation` | roundId, reason |
+| `POST /api/rounds/:id/emergency-quorum-override` | estado no mutable | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/rounds/:id/ready`; `POST /api/rounds/:id/draft`; `PUT /api/rounds/:id/panel`; `POST /api/rounds/:id/panel/lock`; `PUT /api/rounds/:id/quorum` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `POST /api/admin/reset` | motivo corto | 400 `reset_reason_required` | `reset_finality` | minLength |
+| `POST /api/admin/round-results/backfill` | fallo de escritura | 503 `persistence_unavailable` | `persistence` | correlationId |
+| `PUT /api/competition`; `PUT /api/categories`; `PUT /api/criteria`; rutas de configuración | payload inválido | 400 `validation_failed` | — | fields |
+| `POST /api/users`; `PUT /api/users` | forma inválida | 409 `state_shape_invalid` | `state_shape` | path |
+| `GET /api/rounds/:id/result` | artefacto `verified:false` | 404 `result_not_available` | `not_available` | roundId, reason='artifact_unverified', legacy=true |
+| `POST /api/podium/tie-resolution` | published/draft/ready | 409 `round_not_mutable` | `round_status` | roundId, roundStatus |
+| `POST /api/podium/tie-resolution` | cobertura/permutación | 409 `tie_resolution_invalid` | `tie_resolution` | roundId, group, missing, extra |
+| `POST /api/podium/tie-resolution` | tipo no determinable | 400 `round_type_unresolved` | `round_type` | roundId, reason |
+| `POST /api/rounds/:id/finalize` | empate sin resolución válida | 409 `round_deliberation_required` | `round_deliberation` | roundId, reason, resolutionStatus |
+| `POST /api/rounds/:id/finalize` | tipo contradictorio | 409 `round_type_conflict` | `round_type` | roundId, materialType, effectiveType, snapshotType |
+| `POST /api/rounds/:id/finalize` | firma/corte incoherente | 409 `result_integrity_violation` | `integrity` | roundId, reason |
+| `POST /api/rounds/:id/reopen` | motivo corto | 400 `reason_required` | — | minLength |
+| `POST /api/rounds/:id/reopen` | versión obsoleta | 409 `round_version_conflict` | `round_version` | expected, current |
+| `POST /api/admin/restore` | artefacto degradado/eliminado | 409 `reset_finality` | `reset_finality` | affectedRounds |
+| `POST /api/admin/restore` | forma inválida | 409 `state_shape_invalid` | `state_shape` | path |
+| `POST /api/admin/restore` | fallo de escritura | 503 `persistence_unavailable` | `persistence` | correlationId |
+| `GET /api/rounds/:id/result` | no publicado | 404 `result_not_available` | `not_available` | roundId, reason |
+| `GET /api/rounds/:id/result` | published sin artefacto | 404 `result_not_available` | `not_available` | roundId, reason='artifact_missing', legacy=true |
+| `GET /api/rounds/:id/result` | integridad inválida | 409 `result_integrity_violation` | `integrity` | roundId, reason |
+| `GET /api/admin/export` | ronda no publicada | 404 `result_not_available` | `not_available` | roundIds |
+| `GET /api/admin/export` | artefacto verificado falso | 404 `result_not_available` | `not_available` | roundId, legacy |
+| `GET /api/admin/export` | firma inválida | 409 `result_integrity_violation` | `integrity` | roundId, reason |
+
+Cada fila es directamente convertible en un test de integración. La tabla cubre todas las
+rutas de la matriz §9.1; un conflicto nuevo exige actualizar §15.4 y esta tabla.
+
+### 15.5 Exportación
+
+`GET /api/admin/export` (admin/superadmin) devuelve solo rondas `published` con
+`isResultAuthoritative` verdadero. Manifiesto:
+
+```json
+{
+  "schemaVersion": 3,
+  "generatedAt": "2026-01-01T00:00:00.000Z",
+  "verificationScope": "artifact_integrity",
+  "publishedOnly": true,
+  "rounds": [{"roundId": "r1", "resultId": "r1@v1", "resultVersion": 1,
+              "materialSignature": "round=r1|...", "contentHash": "sha256:..."}],
+  "excluded": [{"roundId": "r2", "reason": "not_published"}],
+  "contentHash": "sha256:..."
+}
+```
+
+`contentHash` es SHA-256 del contenido canónico; cada `contentHash` de ronda se calcula con el
+mismo serializador canónico. Una firma no reconstruible bloquea la exportación con
+`409 result_integrity_violation`. Un `legacy_backfill` `verified:false` se excluye y se
+etiqueta. No existe exportación server-side para jueces.
 
 ---
 
@@ -1267,482 +1337,441 @@ El acta exportada:
 
 | Dato | judge | admin | superadmin |
 |---|---|---|---|
-| Sus propias notas | sí | no aplica | no aplica |
-| Notas de otros jueces | **no** | sí | sí |
-| Votos de podio de otros | **no** | sí | sí |
-| Presencia de otros jueces | **no** | sí | sí |
-| Mensajes de debate | solo de su ronda/panel | sí | sí |
-| Resolución de empate | sí (estado y puestos, sin firma) | sí | sí |
+| Notas propias | sí | n/a | n/a |
+| Notas ajenas | **no** | sí | sí |
+| Votos ajenos | **no** | sí | sí |
+| Presencia ajena | **no** | sí | sí |
 | `resultSignature`/`resultBinding` | **no** | sí | sí |
-| `qualificationCut` de otra ronda | **no** | sí | sí |
-| `qualificationCut` de su ronda publicada | sí (ya visible en 3F) | sí | sí |
-| `RoundResult` completo | vista de su ronda publicada | sí | sí |
+| `qualificationCut` de su ronda publicada | sí (lista cerrada) | sí | sí |
+| `RoundResult` completo | vista de su ronda | sí | sí |
 | Auditoría | no | sí | sí |
-| `officialAbsence` de otros | solo si es dato público de la ronda | sí | sí |
+| `officialAbsence.reason/history` | **no** | sí | sí |
 
-Vista de `RoundResult` para un juez (campos permitidos, lista cerrada):
+### 16.2 `JudgeStateDTO`
 
-```text
-roundId, version, publishedAt, roundType, snapshotRef,
-ranking[{participantId, participantName, rank, tied, didNotShow,
-         finalNetScore, judgeCount, isPodium, isRecognition, isQualified}],
-awarded[], qualificationCut{slots, qualifiedParticipantIds, tieAtCut},
-tieResolution{key, resolvedAt, statusAtPublication, appliedAtPublication}
-```
-
-Se excluyen para el juez: `materialSignature`, `signatureVersion`, `integrity`,
-`provenance`, `verified`, `tieResolution.resultSignature`, `qualification.assignments`
-detalladas si contienen datos de otros jueces, y cualquier `resultSignature`. El
-`qualificationCut` se entrega solo de su ronda y solo publicado (ya era visible en 3F).
-
-### 16.2 Reglas
-
-1. `/api/state` filtra `scores` a `judgeId === session.userId` para un juez.
-2. `podiumVotes` y `judgeActiveDancers` se filtran o agregan; nunca se sirve el mapa completo
-   a un juez.
-3. El podio del juez no se calcula con notas ajenas en cliente: el servidor entrega el
-   agregado de la ronda publicada.
-4. Las citaciones de debate se sirven solo con los datos necesarios (participantes, puestos,
-   estado), sin notas ni firmas.
-5. Un juez fuera del panel no recibe resultado, cualificación ni resolución de esa ronda.
-6. La firma nunca se sirve a un juez: transporta el corte de clasificación.
-7. `GET /api/audit` sigue restringido a admin/superadmin.
-8. El saneamiento se aplica también dentro de `history` y de las respuestas de escritura.
-
-### 16.3 Superficie de escritura
-
-- Toda identidad se deriva de la sesión; nunca del cuerpo.
-- No hay `expectedVersion` opcional en rutas nuevas de resultado.
-- Los endpoints de reemplazo de colección no se abren en 3J (`DJ-25` fuera de alcance).
-- La corrección de rol de `POST /api/podium/vote` (DJ-24) está **fuera de alcance** y
-  diferida en `DEFERRED-3J-08`; 3J no la implementa ni la decide.
-
-### 16.4 Auditoría (DJ-07)
-
-`auditLog` es append-only. Se escribe solo con `appendAuditEntry()`; no existen endpoints de
-edición o borrado, y el log no se filtra dentro del estado público. Toda mutación que pueda
-decidir un resultado deja asiento con `userId`, `userName`, `userRole`, `action`, `timestamp`,
-`roundId` cuando aplica y `previousValue`/`newValue` con los campos materiales.
-
-Acciones obligatorias nuevas o completadas:
+`GET /api/state` con `role='judge'` devuelve **exactamente**:
 
 ```text
-podium_vote_cast                 (declarada y hoy no emitida)
-debate_alert_dismissed           (declarada y hoy no emitida)
-dancer_created / dancer_updated / dancer_deleted
-competition_updated
-categories_updated
-criteria_updated
-user_created / user_updated
-debate_message_created
-judge_presence_updated
-admin_restore                    (hoy se registra como bundle_imported)
-official_absence_revoked
-round_result_published
-round_result_superseded
+JudgeStateDTO {
+  schemaVersion?, version, competition?, editions[], rulesetVersions[],
+  penaltyDefinitions[], criteria[], categories[], dancers[], users[],
+  rounds[], roundSnapshots{},
+  scores[],                 // judgeId === session.userId
+  podiumVotes[],            // judgeId === session.userId
+  debateMessages[],         // solo rondas de su panel
+  tieResolutions{},         // allowlist; solo su panel
+  scoreReviewRequests[],    // propias
+  dismissedDebateVoteIds[], // propias
+  debateAlerts[],           // derivado
+  panelSignals{},           // derivado
+  podiumAggregates{}        // derivado
+}
 ```
 
-Además se conservan las acciones existentes (`score_submission`, `score_override`,
-`score_deleted`, `score_reassigned`, `absence_reported`, `official_absence_confirmed`,
-`tie_resolved`, `tie_resolution_superseded`, `tie_resolution_invalidated`, `admin_reset`,
-`round_*`). Un fallo de persistencia de la auditoría es un fallo de la operación, no un aviso.
+Campos exactos:
+
+- `scores`: `id, roundId?, dancerId, judgeId, judgeName, criteriaScores, penalty,
+  penaltyReason?, totalCriteria, finalScore, timestamp, confirmed, didNotShow?,
+  didNotShowReported?, revision?, idempotencyKey?, isAdministrativeCorrection?,
+  administrativeCorrection*`.
+- `podiumVotes`: `id, roundId?, roundKey, judgeId, judgeName, approved, notes?, timestamp`.
+- `debateMessages`: `id, roundId?, roundKey, userId, userName, userRole, message, timestamp,
+  isConvocation?`; solo panel.
+- `tieResolutions`: `{roundId?, method, participatingJudgeIds, resolvedRanking,
+  justificationNotes, resolvedAt, status?}`; sin `resultBinding`, `resultSignature`,
+  `snapshotRef`, `history`.
+- `rounds`: `id, categoryId?, modalityId, name, type, sequenceOrder, status,
+  rulesetVersionId, legacyRoundKey?, isPanelLocked?, closedAt?, publishedAt?,
+  judgePanel{roundId, assignedJudgeIds}, medalScope?, deliberation?, snapshot?`.
+- `roundSnapshots`: `roundId, capturedAt, rulesetVersionId, rulesetVersionName?, roundType?,
+  roundName?, rubricSource?, scoringScale, penaltyDefinitions, rubric,
+  judgePanel{roundId, assignedJudgeIds}`; **sin** `officialRoster`,
+  `qualifyingSlots`, `qualificationRule`, `additionalMedalists`, `metadata`.
+- `categories`: `id, editionId?, name, order, minScore?, maxScore?, maxPenalty?,
+  usesBibNumber?, medalScope?{lastAwardedRank}, modalities[]`; modalidad `id, categoryId,
+  name, order, roundType?, assignedJudgeIds?, minScore?, maxScore?, maxPenalty?,
+  usesBibNumber?, medalScope?{lastAwardedRank}`.
+- `competition`: `minScore, maxScore, stepIncrements?, maxPenalty?, usesBibNumber?`.
+- `dancers`: `id, bibNumber?, name, categoryId, modalityId, studioOrCountry?, didNotShow?,
+  officialAbsence?{confirmed}`. `confirmed` es el espejo de ámbito edición; una ausencia
+  `scope:'round'` no se expone aquí y solo se refleja en el resultado (`didNotShow`/ranking).
+- `users`: `id, username, name, role, judgeIndex?`.
+- `competition`: solo escala/política; `editions`: sin `additionalMedalists`/`metadata`;
+  `rulesetVersions`: `id, rulesetId, versionNumber, name, status?, isLocked, scoringScale,
+  penaltyPolicy, rubricId?, penaltyDefinitionIds?, createdAt`.
+
+Derivados:
+
+```text
+debateAlerts[] = { voteId, roundId?, roundKey, judgeName, notes?, timestamp }
+panelSignals{} = { roundId?, roundKey, categoryId, modalityId, status, panelSize,
+  expectedDancerId, expectedDancerName, activeJudgeCount, alignedCount,
+  divergentCount, windowMs, lastActivityAt,
+  votes{approvedCount, debateRequestedCount, totalVotes, lastVoteAt},
+  dancerSignals?{dancerId:{scoredByOthers, absentByOthers}} }
+podiumAggregates{} = { roundId?, roundKey, categoryId, modalityId,
+  source:'published_result'|'provisional'|'legacy_provisional',
+  status, resultVersion?, publishedAt?, roundType, lastAwardedRank,
+  ranking[{participantId, participantName, rank, tied, didNotShow,
+           finalNetScore, judgeCount, isPodium, isRecognition, isQualified?}],
+  awarded[], tieResolution?, computedAt }
+```
+
+Reglas:
+
+- `podiumAggregates` solo para `deliberating`/`closed` (`provisional`), `published` con
+  artefacto (`published_result`, copia del artefacto) o modalidad legacy; **no** para
+  `draft/ready/open/scoring` ni `published` sin artefacto. Claves limitadas a rondas cuyo
+  panel efectivo contiene al juez.
+- `provisional` no expone `isQualified`. `isQualified` solo aparece en `published_result` de
+  su ronda.
+- `panelSignals` excluye al propio juez de los conteos; `windowMs = 30 min`.
+- `debateAlerts` solo votos `approved:false` del panel, sin `judgeId` ni puntajes.
+- `dismissedDebateVoteIds` son los votos descartados **por este juez** (`dismissedByUserId`
+  cuando exista) y un subconjunto de `debateAlerts`/votos propios.
+- `rounds[].snapshot`, cuando exista, usa la misma proyección que `roundSnapshots`; el
+  saneamiento de `officialRoster` se aplica en ambas rutas.
+- Prohibidos en cualquier profundidad: `materialSignature`, `resultSignature`,
+  `resultBinding`, `signatureVersion`, `integrity`, `resultId`, `publicationId`,
+  `snapshotRef`, `qualifiedParticipantIds`, `judgeBreakdown`, `judgeScores`,
+  `passwordHash`, `quorum`, `headJudgeId`, `authorizedPenaltyJudgeIds`,
+  `qualificationRule`, `qualifyingSlots`, `additionalMedalists`, `metadata`,
+  `publicationHistory`, `officialRoster`, `officialAbsence.history/reason/actores`.
+- Un objeto con `judgeId` siempre tiene `judgeId === session.userId`.
+- `buildJudgeStateDto` es pura, no muta el estado y es la única productora.
+- Admin/superadmin reciben el estado completo (excepto `processedOperations`/`auditLog`) y
+  `roundResults` con firmas.
+
+### 16.3 Escritura
+
+Identidad desde sesión; sin `applyResolution`; sin endpoints de reactivación; exportación
+admin-only en servidor; `tieResolutions` allowlist también en `history`.
+
+### 16.4 Auditoría: nueve mutaciones
+
+| ID | Ruta | Acción | `roundId` | `previousValue` | `newValue` |
+|---|---|---|---|---|---|
+| AUDIT-3J-01 | `POST /api/scores` | `score_submission`/`score_conflict_resolved` | sí | revisión, criterios, penalización, final, `didNotShow` | ídem + idempotencia |
+| AUDIT-3J-02 | `POST /api/scores/absent` | `absence_reported` | sí | revisión, criterios, final | `didNotShow:true`, revisión |
+| AUDIT-3J-03 | `POST /api/scores/transfer` | `score_reassigned` | sí | dancer/nota/revisión/juez | destino, `transferredFrom`, motivo |
+| AUDIT-3J-04 | `PUT /api/scores/:id` | `score_override` | sí | revisión, criterios, penalización, final, `didNotShow` | ídem + motivo |
+| AUDIT-3J-05 | `POST /api/scores/administrative-correction` | `score_override` | sí | ídem + admin flag | ídem + motivo |
+| AUDIT-3J-06 | `DELETE /api/scores/:id` | `score_deleted` | sí | nota completa | ∅ |
+| AUDIT-3J-07 | `POST /api/podium/tie-resolution` | `tie_resolved` (+superseded) | sí | ranking/firma previa | ranking/firma nueva |
+| AUDIT-3J-08 | `POST /api/rounds/:id/finalize` | `round_result_published` | sí | estado/versión previa | `resultId`, firma, corte |
+| AUDIT-3J-09 | `POST /api/rounds/:id/reopen` | `round_result_superseded` | sí | `currentResultId` | resultado retirado, motivo |
+
+Acciones adicionales obligatorias: `podium_vote_cast`, `debate_alert_dismissed`,
+`judge_presence_updated`, `debate_message_created`, `dancer_created/updated/deleted`,
+`official_absence_revoked`, `official_absence_rejected`, `dancer_roster_change_rejected`,
+`competition_updated`, `categories_updated`, `criteria_updated`, `user_created/updated`,
+`admin_restore`, `round_result_backfill_executed`.
+
+Todas con `userId`, `userName`, `userRole`, `timestamp`, `roundId` cuando aplique y
+`previousValue`/`newValue`. Un fallo de auditoría falla la operación. No hay endpoints de
+edición/borrado.
+
+`AuditActionType` debe **añadir los miembros que falten** (sin duplicar los existentes):
+
+```text
+round_result_published, round_result_superseded, round_result_backfill_executed,
+podium_vote_cast, debate_alert_dismissed, judge_presence_updated, debate_message_created,
+dancer_created, dancer_updated, dancer_deleted, official_absence_revoked,
+official_absence_rejected, dancer_roster_change_rejected, competition_updated,
+categories_updated, criteria_updated, user_created, user_updated, admin_restore
+```
+
+- `round_result_published` sustituye la emisión de `round_published` en la ruta de
+  finalización; `round_published` se conserva en el tipo para datos históricos.
+- `score_override` incluye `newValue.correctionKind:'in_place'|'administrative'`.
+- `tie_resolved` y `tie_resolution_superseded` conservan sus nombres.
+- Se prohíbe escribir auditoría fuera de `appendAuditEntry()`; los escritores directos
+  existentes (`judgePanelEngine`, `penaltyDefinitionEngine`) se migran y se prueban.
+- `official_absence_confirmed` **no** puede emitirse para una revocación.
+
+
 
 ---
 
 ## 17. Tests
 
-### 17.1 Principios
+### 17.1 Suites
 
-- Cada restricción de seguridad tiene **par negativo + positivo**.
-- Cada fixture tiene **canario no vacío** antes de comparar.
-- Persistencia se verifica por **igualdad profunda**, nunca por conteos.
-- Ninguna prueba nueva depende de `server_db.json` ni de su MD5 (F-08).
-- Ningún `skip` silencioso: un skip cuenta como fallo de gate (F-10).
-- Una prueba verde no sustituye la verificación del comportamiento en la ruta real.
+| Fichero | Cobertura |
+|---|---|
+| `test/step3j_result_authority.test.ts` | creación v1, lectura, no recálculo, inmutabilidad, espejo, firma |
+| `test/step3j_finality_guards.test.ts` | corrección, reopen, restore, reset, roster, ausencia |
+| `test/step3j_material_signature.test.ts` | determinismo, cobertura, permutación, `tiedScore`, `roundType` |
+| `test/step3j_roster_and_config_freeze.test.ts` | roster, ausencia multi-ronda, `scaleMin`, `minPenalty`, ámbito, redondeo |
+| `test/step3j_judge_isolation.test.ts` | `JudgeStateDTO` ausencia/presencia, agregados, HTTP, admin |
+| `test/step3j_audit_and_errors.test.ts` | nueve auditorías, acciones adicionales, códigos, 503 |
+| `test/step3j_persistence_round_trip.test.ts` | JSON/SQLite, `roundResults`, normalizador, restore |
+| `test/step3j_legacy_effective_type.test.ts` | dos resolvers, `S`, conflictos, backfill |
+| `test/step3j_recovery_and_bootstrap.test.ts` | arranque sin DB, restore verificado |
+| `test/step3j_export_manifest.test.ts` | solo publicadas, hash, integridad |
+| `test/regression_3i_result_authority_invariants.test.ts` | red 3I independiente |
+| `test/browser/step3j_result_authority_client.test.ts` | cliente, banner, sin fugas |
 
-### 17.2 Suites obligatorias
+### 17.2 Casos mínimos
 
-| Fichero | Cobertura | Tipo |
-|---|---|---|
-| `test/step3j_result_authority.test.ts` | `RoundResult` v1, lectura publicada, no recomputación, integridad, espejo con `qualifications` | unit + integración |
-| `test/step3j_finality_guards.test.ts` | corrección, ausencia, roster, reset, restore; 409 + auditoría + estado intacto | integración |
-| `test/step3j_material_signature.test.ts` | Opción C, determinismo, permutación, cobertura exacta, `tiedScore` fuera, compatibilidad 3I | unit |
-| `test/step3j_roster_and_config_freeze.test.ts` | roster congelado, `scaleMin`, `minPenalty`, catálogo, ámbito congelado, redondeo | unit + integración |
-| `test/step3j_judge_isolation.test.ts` | notas/votos/presencia ajenos, resultado agregado, firma oculta | seguridad |
-| `test/step3j_audit_and_errors.test.ts` | 9 mutaciones auditadas, códigos de máquina, persistencia 503 sin ruta | integración |
-| `test/step3j_persistence_round_trip.test.ts` | `roundResults` JSON/SQLite, historial, restore, fail-closed | persistencia |
-| `test/step3j_legacy_effective_type.test.ts` | resolver, ambigüedad, fail-closed, `isLegacyDefaultRound` intacto | unit + integración |
-| `test/step3j_recovery_and_bootstrap.test.ts` | arranque sin DB, restore verificado, no falso positivo | integración |
-| `test/step3j_export_manifest.test.ts` | acta autoverificable, solo publicadas, hash | integración |
-| `test/regression_3i_result_authority_invariants.test.ts` | red independiente de 3I (DJ-17) | regresión |
-| `test/browser/step3j_result_authority_client.test.ts` | cliente no aplica resolución inválida; banner reaparece; no filtra notas ajenas | navegador |
+1. `slots=1`, empate 1–2, sin resolución: ambos clasifican, `tieAtCut=true`.
+2. Ídem con resolución A=1/B=2: ambos clasifican, orden A/B, firma idéntica al caso 1.
+3. Ídem resolución inversa: misma membresía y firma; solo cambia el orden.
+4. `qualification.qualifiedParticipantIds == qualificationCut.qualifiedParticipantIds`.
+5. Publicar v1; reabrir: `current=null`, v1 en history, `GET /result` 404 admin con
+   historial, juez sin historial.
+6. Publicar v2: v1 superseded, `supersededByResultId`, `current=v2`, historial.
+7. Corrección en published: 409 y artefacto deep-equal.
+8. Restore con artefacto eliminado/degradado: 409; `forceReset` no lo permite.
+9. `POST/DELETE/batch-import` sobre protegido: 409 `roster_frozen`; cambio no protegido 200.
+10. Ausencia R2 con R1 abierta: 200; R1 deep-equal.
+11. Ausencia edición con R1 abierta: 409.
+12. `didNotShow` hasta fin de scoring; no crea ausencia oficial.
+13. `GET /api/state` juez: key-set exacto, sin notas/votos/presencia ajenos, con agregados.
+14. Nueve auditorías con `roundId` y antes/después.
+15. Firma no cambia por `tiedScore`/timestamps/orden; `roundType` legacy sin `type` se
+    reconstruye.
+16. `GET /result` published sin artefacto: 404 `legacy:true`; mutaciones siguen 409.
+17. Round-trip JSON/SQLite ausente vs `{}`; `history` ordenado; `slot` correcto.
+18. Normalizador rechaza firma no reconstruible, `active` en contenedor, contenedor vacío
+    (`current:null,lastPublishedResultId:''`), versiones no contiguas, dos published y
+    `insertion_order` no contiguo.
+19. `migrateState` pass-through; malformado rechazado sin borrar auditoría.
+20. Fallo de persistencia: 503 sin ruta.
+21. Arranque sin DB: fail-closed salvo bootstrap.
+22. Export solo publicadas + manifiesto verificable.
+23. F-08: suite sin `server_db.json`.
+24. F-10: sin `node:sqlite` falla explícitamente.
+25. Revertir 3I hace fallar la red independiente.
+26. CI diseñado; `engines` añadido.
+27. Cada ruta de §15.4.1 devuelve el `{status, code, scope}` esperado; ningún 409/400 de las
+    rutas afectadas queda sin `code`; `getDomainErrorStatus` no decide ningún status.
+28. Revocar una ausencia oficial no altera `Dancer.didNotShow` ni las notas de juez; el
+    `didNotShow` histórico permanece y no crea una declaración oficial.
+29. `RoundResult` con `verified:false` (backfill) no es autoritativo: `GET /result` 404
+    `legacy:true`; las mutaciones siguen 409 por `isResultFinal`.
+30. Ningún escritor de auditoría evita `appendAuditEntry()`; `judgePanelEngine` y
+    `penaltyDefinitionEngine` emiten entradas bien formadas.
 
-### 17.3 Casos mínimos
+### 17.3 Regresión
 
-1. Publicar crea `RoundResult` v1 y `GET /result` lo devuelve sin recalcular.
-2. Corregir una nota de ronda publicada responde `409` y no muta el artefacto.
-3. Reabrir + corregir + publicar crea v2, conserva v1 en histórico y actualiza
-   `publicationHistory`.
-4. Confirmar/revocar ausencia en publicada responde `409`.
-5. `POST /api/dancers` sobre ronda cerrada/publicada responde `409 roster_frozen` y audita.
-6. La rúbrica se resuelve desde la ronda objetivo; una ronda hermana no la contamina.
-7. Un juez no recibe notas/votos/presencia de otros; el admin sí.
-8. Las 9 mutaciones silenciosas emiten auditoría con actor y antes/después.
-9. La exportación excluye no publicadas y su manifiesto es verificable.
-10. Restore que degrada una publicada responde `409 reset_finality`; `forceReset` **no** lo
-    permite y conserva el estado. Un `forceReset` sobre rondas no publicadas sí audita.
-11. `scaleMin` y `minPenalty` se aplican desde la política congelada (o el reglamento de la
-    ronda en legacy); un fallback duro falla el test.
-12. Cliente y servidor redondean igual; el oficial es el del servidor.
-13. `migrateState` rechaza `auditLog` malformado sin borrar la auditoría.
-14. Un fallo de persistencia responde `503` con código y sin ruta absoluta.
-15. Un tipo de ronda no determinable no publica ni resuelve empate.
-16. La firma no cambia por `tiedScore`, timestamps ni orden de inserción.
-17. Una resolución con participante ajeno o puesto inventado se rechaza.
-18. Revertir el commit de 3I hace fallar la red independiente (DJ-17).
-19. `npm test` no depende de `server_db.json`; F-08 cerrado.
-20. Con `node:sqlite` ausente, la suite falla explícitamente, no omite 25 pruebas.
-21. La firma se recalcula desde `roundId`, `snapshotRef`, `roundType`, `lastAwardedRank`,
-    `awarded`, `debateTieGroups` y `qualificationCut` del artefacto y coincide con
-    `materialSignature`; `tiedScore` no la altera.
-22. `RoundResult` y `qualifications[roundId]` son iguales tras publicar; una divergencia se
-    detecta como `result_integrity_violation`.
-23. Un restore con `forceReset` que intenta borrar un artefacto publicado falla y conserva el
-    estado.
-24. Una `officialAbsence` o identidad de roster modificada después de `open` responde `409
-    roster_frozen`; una ausencia de juez (`didNotShow`) sí se acepta hasta el final de
-    `scoring` y se congela al publicar.
-25. La vista de `RoundResult` de un juez no contiene `materialSignature`, `integrity` ni
-    datos de otros jueces, y el admin sí los recibe.
-26. Un snapshot con `officialRoster`/`penaltyPolicy` malformado se rechaza; uno antiguo sin
-    esos campos se tolera.
-
-### 17.4 Regresión
-
-Debe seguir verde sin editar aserciones: las suites de 3E, 3F, 3G, 3H y 3I, exportación,
-concurrencia, finalidad, restauración y credenciales. **No se fija ningún total histórico como
-criterio**: el criterio es la corrida real verde en la ejecución futura. Cualquier aserción
-existente que falle es hallazgo de arquitectura, no excusa para relajarla.
+3E/3F/3G/3H/3I verdes sin editar aserciones de comportamiento. Las únicas ediciones
+autorizadas son las de infraestructura de tests (F-08/F-10) con mapa de equivalencia firmado
+por el reviewer.
 
 ---
 
 ## 18. CI
 
-### 18.1 Pipeline
-
 ```text
-job lint      → npm ci && npm run lint
-job build     → npm ci && npm run build
-job test      → npm ci && npm run build && npm test
-job browser   → npm ci && npm run build && npx playwright-core install chromium
-                && npm run test:browser
+lint    → npm ci && npm run lint
+build   → npm ci && npm run build
+test    → npm ci && npm run build && npm test
+browser → npm ci && npm run build && npx playwright-core install --with-deps chromium
+          && npm run test:browser
 ```
 
-- Node: matriz 22 y 24, con `node:sqlite` disponible. `engines` conserva `>=20.19` (runtime
-  de producción documentado) y el pipeline declara un preflight: la suite completa exige
-  `>=22.13` y falla con un mensaje explícito por debajo. Node 20 puede seguir ejecutando el
-  servidor JSON, pero no es un runtime válido para el gate de la suite completa; F-10 exige
-  que esa diferencia sea explícita, no un skip silencioso.
-- `npm test` requiere `dist/` por la prueba PWA: el orden es lint → build → test.
-- Un `skipped > 0` falla el job.
-- Un fallo de F-08/F-10 falla el job; no hay reintentos que oculten.
-- Artefactos: informe de pruebas y capturas de navegador en fallo.
-- `test:all` no sustituye a los jobs: si se ejecuta, no puede requerir Chromium de forma
-  implícita.
-
-### 18.2 Cierre de F-08
-
-- Eliminar los 34 literales MD5 y las lecturas de `server_db.json` de la suite.
-- Un helper único crea bases temporales fuera del repositorio.
-- Ninguna prueba nueva usa ese archivo.
-- La documentación deja de presentar el MD5 como aserción de suite.
-
-### 18.3 Cierre de F-10
-
-- Añadir una prueba de entorno que exija `isSqliteSupported() === true`.
-- `run-tests.mjs` cuenta `skipped` y falla si es > 0.
-- Declarar el rango de Node en `package.json`.
-- Las 25 pruebas SQLite dejan de ser opcionales por accidente.
+- Node 22/24; preflight `>=22.13` antes de lanzar archivos.
+- `engines` se **añade** (no existe hoy), coherente con README (20.19 producción / 22.13 suite).
+- `skipped > 0` falla. El contador se obtiene de TAP, no del resumen.
+- `test:all` no exige Chromium implícitamente; `test:browser` lo exige explícitamente.
+- Artefactos en fallo; sin reintentos que oculten.
 
 ---
 
 ## 19. Migration
 
-### 19.1 Sin migración de datos reales
-
-`server_db.json` no se toca. La migración V1→V3 sigue ocurriendo en memoria al arrancar. No
-se ejecuta `migrateJsonToSqlite` sobre datos reales en 3J.
-
-### 19.2 Backfill de resultados publicados
-
-No se inventa un resultado retroactivo. Estrategia:
-
-1. Al implementar, las rondas publicadas existentes **no** tienen `RoundResult`.
-2. `GET /result` responde `result_not_available` con `legacy: true`.
-3. La exportación las marca como `excluded` hasta backfill explícito.
-4. El operador ejecuta `POST /api/admin/round-results/backfill` con `dryRun` y revisa el
-   informe.
-5. El backfill crea artefactos `provenance: 'legacy_backfill'`, `verified: false`, con la
-   firma calculada desde el estado vigente y auditoría. Si el tipo efectivo no es
-   determinable, el artefacto conserva el `roundType` firmado crudo (compatibilidad 3I),
-   deja `roundTypeEffective: null`, `roundTypeSource: 'none'` y `roundTypeUnambiguous: false`;
-   **no** habilita publicación nueva ni resolución de empate, solo documenta el histórico.
-6. Un artefacto backfilled no se presenta como «publicado originalmente»; se etiqueta como
-   reconstrucción.
-
-### 19.3 Reglas de migración
-
-- No se cambia `schemaVersion` por añadir una clave opcional.
-- No se sintetizan resultados en `migrateState`.
-- Una clave `roundResults` ausente se lee como `{}`.
-- Un `RoundResult` malformado se rechaza; no se repara.
-- La migración SQLite debe verificar por igualdad profunda y conservar V-08/V-09.
-- La exportación mantiene el veto de la fuente de verdad.
+- `server_db.json` no se toca; migración V1→V3 en memoria.
+- `roundResults` no se sintetiza. Ausente se lee como `{}` solo en consumidores.
+- Backfill explícito, `dryRun`, `legacy_backfill`, `verified:false`, sin habilitar publicación.
+- `schemaVersion` de aplicación sigue 3; versión física SQLite 3.
+- V-08/V-09 se conservan.
+- Export con veto de fuente de verdad intacto.
+- Cualificación congelada no se reescribe.
 
 ---
 
 ## 20. Compatibility
 
-### 20.1 Step 3I
-
-Se preserva explícitamente:
-
-- `resultSignature` con el mismo universo y formato (`signatureVersion: '3I.1'`);
-- validez derivada autoritativa y estados persistidos solo en los tres puntos durables;
-- `superseded`/`invalidated` terminales, sin reactivación;
-- reapertura siempre supersede;
-- proyección material calculada **sin** aplicar la resolución;
-- el camino canónico puede consultar la validez; la proyección no (desviación ratificada
-  `HG-3I-06`);
-- no existe `opts.applyResolution`;
-- historial de resoluciones plano y append-only;
-- `Round.version` no entra en la firma ni se compara para validez.
-
-### 20.2 Step 3F
-
-- `QualificationRecord` y su historial se conservan; el artefacto los referencia.
-- El panel congelado sigue siendo la autoridad.
-- GATE-C (republicación no recalcula en silencio) se conserva: una republicación crea artefacto
-  nuevo, no muta el anterior.
-
-### 20.3 Step 3E/3G/3H
-
-- Panel congelado, ámbito congelado y frontera de rol se conservan.
-- JSON sigue siendo fuente de verdad.
-- SQLite sigue siendo adaptador opcional.
-- La whitelist crece de forma controlada; la documentación que dice «26 claves» se actualiza
-  en la misma implementación.
-
-### 20.4 API
-
-- Los endpoints existentes conservan su forma salvo los `409` nuevos aprobados.
-- `GET /result` es aditivo.
-- Los clientes no pueden inferir estados desde prosa.
+- Firma 3I: mismo universo/formato; `roundType` firmado es el valor real
+  `round.type ?? modality.roundType` (o el tipo histórico del binding en `legacy_backfill`);
+  no se invalida ningún binding.
+- `Round.version` fuera de la firma; `expectedRoundVersion` es concurrencia, no identidad.
+- Estados de resolución terminales no se reescriben.
+- Reapertura supersede; anti-recursión (`HG-3I-06`) intacta; no `opts.applyResolution`.
+- `isLegacyDefaultRound` intacto.
+- `qualifications` 3F se conserva; la igualdad de membresía se verifica al publicar.
+- JSON SoT y SQLite adaptador; sin cutover.
+- La corrección D3 solo aplica a cualificaciones nuevas; no reescribe historia.
 
 ---
 
 ## 21. Risks
 
-| # | Riesgo | Prob. | Impacto | Mitigación |
-|---|---|---|---|---|
-| R-3J-01 | El artefacto se convierte en una segunda verdad frente a `qualifications` | Media | Divergencia | Igualdad obligatoria en la misma transacción; `RoundResult` autoridad de presentación; prueba de espejo |
-| R-3J-02 | La firma de Opción C invalida bindings 3I | Media | Regresiones | Universo y formato 3I intactos; `signatureVersion`; prueba de compatibilidad |
-| R-3J-03 | El backfill inventa resultados | Media | Integridad | Explícito, dry-run, `verified:false`, auditoría, nunca automático |
-| R-3J-04 | El filtrado por rol rompe el podio del juez | Alta | Operación | Agregado servidor + prueba de navegador + par positivo |
-| R-3J-05 | Congelar roster impide corregir errores operativos (incluidos nombre/bib) | Media | Operación | Reapertura/supersesión; no hay cancelación `open→draft` (`DEFERRED-3J-13`) |
-| R-3J-06 | `minPenalty` mal interpretado | Baja | Resultado | Política congelada explícita + prueba negativa |
-| R-3J-07 | Restore intenta degradar una publicada | Media | Integridad | Prohibido incluso con `forceReset`; validación + auditoría + verificación física |
-| R-3J-08 | CI no se implementa y F-08/F-10 siguen abiertos | Alta sin cambio | Gobernanza | `HG-3J-08A` aprobado; workstream propio antes de cerrar 3J |
-| R-3J-09 | La documentación vuelve a divergir | Media | Gobernanza | AC-3J-27 + auditoría documental |
-| R-3J-10 | La ampliación de alcance introduce UI o reglas no aprobadas | Media | Gobernanza | §2.3 + §22 + gates |
-
-Riesgo residual declarado: una corrección posterior a la publicación sigue siendo una
-operación costosa (reapertura + nueva deliberación). Es el precio de la finalidad ratificada.
+| # | Riesgo | Severidad | Mitigación |
+|---|---|---|---|
+| R-3J-21-01 | Cambia quién avanza en empates de frontera | Alta | `HG-3J-11`; no retroactivo; pruebas T1–T4 |
+| R-3J-21-02 | Artefacto en estado ambiguo | Alta | Tabla §6.6; normalizador; tests |
+| R-3J-21-03 | Pérdida de `roundResults` | Alta | Pass-through + fixture + restore |
+| R-3J-21-04 | Fuga al juez | Alta | `JudgeStateDTO` + allowlist + tests |
+| R-3J-21-05 | Firma no reconstruible por `roundType` | Alta | `S` + `reconstructRound` |
+| R-3J-21-06 | Ausencia global bloquea rondas | Alta | Ledger con ámbito + snapshot |
+| R-3J-21-07 | Restore reemplaza autoridad | Alta | Prefijo append-only + 409 |
+| R-3J-21-08 | Test foundation rompe 3E..3I | Media | Carve-out + mapa de equivalencia |
+| R-3J-21-09 | Códigos incompletos | Media | Tabla §15.4 |
+| R-3J-21-10 | Export filtra firma | Media | ACL servidor |
 
 ---
 
 ## 22. Deferred
 
 ```text
-DEFERRED-3J-01  Heats / flights / tandas.
-DEFERRED-3J-02  Scoring ponderado y activación de agregación dormida (HG-3J-04B).
-DEFERRED-3J-03  Multi-competencia.
-DEFERRED-3J-04  penalty_judge.
-DEFERRED-3J-05  Analítica.
-DEFERRED-3J-06  SQLite production cutover (HG-3J-08B).
-DEFERRED-3J-07  Rediseño mayor de UI y UI del ciclo de vida (HG-3J-09): DJ-18, DJ-19, DJ-20,
-                DJ-28, DJ-29.
-DEFERRED-3J-08  Validaciones y mass assignment no aprobados (DJ-24), tokens de versión en
-                reemplazos de colección (DJ-25), higiene de sesión/DoS (DJ-30), rendimiento
-                de recomputación (DJ-31), autoridades muertas (DJ-32), legacy/modern drift
-                (DJ-21), empate entre cierre y publicación (DJ-23).
-DEFERRED-3J-09  Backfill automático de resultados legacy.
-DEFERRED-3J-10  Corrección del formato no inyectivo de la firma (requiere nueva
-                `signatureVersion` y migración de bindings).
-DEFERRED-3J-11  Sincronización de `.github/agents/Dev.agent.md` con las invariantes 3I/3J.
-DEFERRED-3J-12  DJ-22: el universo firmado excluye participantes fuera de premios/empate y
-                firma el corte no resuelto. Se documenta como cota deliberada de 3I; ampliarlo
-                exige nueva `signatureVersion` y una Human Gate.
-DEFERRED-3J-13  Transición de cancelación / `open → draft` para corregir roster congelado.
-                No existe hoy y 3J no la crea; requiere decisión humana.
+DEFERRED-3J-01  heats/flights/tandas
+DEFERRED-3J-02  scoring ponderado / agregación dormida
+DEFERRED-3J-03  multi-competencia
+DEFERRED-3J-04  penalty_judge
+DEFERRED-3J-05  analítica
+DEFERRED-3J-06  cutover SQLite
+DEFERRED-3J-07  UI mayor / ciclo de vida
+DEFERRED-3J-08  validaciones no aprobadas, mass assignment, tokens de colección
+DEFERRED-3J-09  backfill automático
+DEFERRED-3J-10  formato de firma no inyectivo
+DEFERRED-3J-11  sincronización Dev.agent.md
+DEFERRED-3J-12  DJ-22 universo de firma
+DEFERRED-3J-13  transición open→draft/cancelación para roster congelado
+DEFERRED-3J-14  retirada de edición con varias rondas abiertas en una sola escritura
 ```
-
-Ninguno se promueve en silencio. Retirar un diferido exige una Human Gate.
 
 ---
 
 ## 23. ADRs
 
-**ADR-3J-001 — `RoundSnapshot` es configuración; `RoundResult` es resultado.**
-Se separan las dos autoridades para eliminar DJ-01 sin convertir el snapshot en un contenedor
-mutable de resultados. Rechazado: guardar el resultado dentro de `rounds` (se reescribe con
-cada mutación de ciclo de vida) o dentro de `roundSnapshots` (contamina la resolución de
-ámbito congelado).
+**ADR-3J-001 — Snapshot configuración; RoundResult resultado.** Sin cambio.
 
-**ADR-3J-002 — El resultado publicado es inmutable y versionado.**
-Toda corrección material exige reapertura y produce `vN+1`; la versión anterior pasa a
-`superseded` y se conserva en el contenedor `roundResults[roundId].history`. El artefacto no
-tiene historial propio. Un restore nunca borra ni degrada un artefacto publicado, ni con
-`forceReset`. Rechazado: mutar el artefacto in situ (pierde trazabilidad), sobrescribir el
-histórico (viola la regla de no borrar datos de competencia) o permitir que un restore
-retroceda la versión publicada.
+**ADR-3J-002 — Resultado inmutable, versionado y con historial en el contenedor.** Actualizado por ADR-3J-022.
 
-**ADR-3J-003 — La firma conserva el universo 3I; la Opción C amplía el artefacto, no la firma.**
-Evita una segunda firma incompatible y preserva todos los bindings existentes. `ranking`,
-`tiedScore` y los valores de presentación quedan fuera de la firma. Rechazado: ampliar la
-firma al ranking completo (invalidaría 3I y haría material ruido no oficial).
+**ADR-3J-003 — Firma única; Opción C amplía el artefacto, no la firma.** Sin cambio.
 
-**ADR-3J-004 — La resolución no forma parte de la firma; se vincula por referencia.**
-Mantiene la invariante anti-circularidad de 3I. El orden resuelto vive en
-`RoundResult.ranking`, no en la identidad material. Rechazado: firmar el orden resuelto
-(la resolución se invalidaría a sí misma).
+**ADR-3J-004 — La resolución no entra en la firma.** Sin cambio.
 
-**ADR-3J-005 — El corte de cualificación se firma sin resolver.**
-Con `cut_line_tie_expansion`, el conjunto de clasificados es invariante a la resolución; la
-firma representa el insumo. Si la regla cambiara, se exigiría nueva versión de firma.
+**ADR-3J-005 — Corte de cualificación firmado sin resolución.** Precisado: la membresía
+autoritativa se calcula con puestos matemáticos; el corte firmado coincide.
 
-**ADR-3J-006 — La corrección post-publicación se resuelve por reapertura formal.**
-Satisface `HG-3J-02` sin crear una vía de mutación directa. Rechazado: corregir en caliente y
-recalcular en silencio (el defecto que 3J cierra).
+**ADR-3J-006 — Corrección por reapertura.** Sin cambio.
 
-**ADR-3J-007 — El roster oficial se congela en el snapshot.**
-La identidad usada para el resultado no puede cambiar por una edición posterior de
-`state.dancers`. Rechazado: leer el roster vivo al publicar (DJ-03/DJ-04).
+**ADR-3J-007 — Roster congelado.** Ampliado por ADR-3J-020.
 
-**ADR-3J-008 — La configuración relevante se congela y se aplica desde el snapshot.**
-Incluye política y catálogo de penalizaciones, escala, ámbito y tipo efectivo. Rechazado:
-fallbacks duros que alteran la regla congelada (DJ-10, DJ-11).
+**ADR-3J-008 — Configuración congelada y aplicada desde snapshot.** Sin cambio.
 
-**ADR-3J-009 — `resolveEffectiveRoundType` es única y fail-closed.**
-Un tipo no determinable no entra en las rutas nuevas de resultado/deliberación. Rechazado:
-asumir `'final'` por defecto (el defecto actual). `isLegacyDefaultRound` no se toca.
+**ADR-3J-009 — `resolveEffectiveRoundType` única para autorizaciones.** Precisado: la firma
+usa `resolveMaterialRoundType`.
 
-**ADR-3J-010 — `roundResults` es una clave superior opcional con tabla de proyección obligatoria.**
-Permite historial independiente y evita mezclar resultado con cualificación. `schemaVersion`
-sigue 3; la whitelist crece a 27 y SQLite añade `round_results` (no se admite una clave
-declarada sin representación). Rechazado: anidar en `qualifications` (acopla dos ciclos de
-vida), no persistir (DJ-01) o dejar la representación SQLite a elección del implementador
-(rompe la fidelidad verificable).
+**ADR-3J-010 — `roundResults` clave 27 + tabla obligatoria.** Actualizado por ADR-3J-022/024.
 
-**ADR-3J-011 — El backfill es explícito, auditado y no verificado por defecto.**
-No se inventan resultados al arrancar. Rechazado: backfill automático en migración.
+**ADR-3J-011 — Backfill explícito y no verificado por defecto.** Sin cambio.
 
-**ADR-3J-012 — El juez solo ve su propia captura y los agregados publicados.**
-Codifica `HG-3J-04C`. Rechazado: seguir sirviendo notas/votos/presencia ajenos (DJ-06).
+**ADR-3J-012 — Juez solo su captura y agregados.** Materializado por `JudgeStateDTO`.
 
-**ADR-3J-013 — Todos los conflictos llevan código de máquina.**
-El cliente no interpreta prosa. Rechazado: inferir estado desde mensajes en español (DJ-16).
+**ADR-3J-013 — Códigos de máquina.** Completado por §15.4.
 
-**ADR-3J-014 — La ingesta de estado falla cerrado; los errores de persistencia son 503.**
-No se coaccionan colecciones ni se filtran rutas. Rechazado: reparar en silencio (DJ-13/14).
+**ADR-3J-014 — Ingesta fail-closed y 503.** Sin cambio.
 
-**ADR-3J-015 — El acta es verificable (integridad interna) y solo incluye publicadas.**
-Manifiesto con hash y firmas por ronda; declara `verificationScope: 'artifact_integrity'`.
-Rechazado: exportar cualquier ronda con recálculo vivo (DJ-08).
+**ADR-3J-015 — Acta verificable (integridad interna).** Sin cambio.
 
-**ADR-3J-016 — F-08/F-10 se cierran antes de cualquier trabajo que toque los mismos módulos.**
-La red de regresión debe ser independiente y el CI debe fallar con skips. Rechazado:
-implementar 3J sobre una suite que no protege 3I (DJ-17/DJ-26).
+**ADR-3J-016 — F-08/F-10/CI.** Sin cambio.
 
-**ADR-3J-017 — Una sola reconciliación documental, sin reescribir decisiones ratificadas.**
-Las actualizaciones se limitan a estado de gates, alcance y semántica nueva. Rechazado:
-repetir la reconciliación de `2c8fb20` o renumerar IDs (DJ-27).
+**ADR-3J-017 — Reconciliación documental.** Sin cambio.
 
-**ADR-3J-018 — El tipo nuevo se llama `CanonicalRoundResult` en código.**
-Evita la colisión con el tipo dormido `RoundResult` de `src/types/domain.ts`. El nombre
-conceptual del contrato sigue siendo `RoundResult`. Rechazado: reutilizar el nombre y
-sobrescribir el tipo histórico (rompe compilación y confunde autoridad).
+**ADR-3J-018 — `CanonicalRoundResult`.** Sin cambio.
 
-**ADR-3J-019 — El restore nunca ejerce autoridad sobre un resultado publicado.**
-`forceReset` solo cubre rondas no publicadas. Recuperar un desastre que afecte una ronda
-publicada exige reconstrucción + reapertura explícita, no un restore silencioso. Rechazado:
-permitir que un respaldo antiguo borre o degrade artefactos publicados.
+**ADR-3J-019 — Restore no autoriza publicadas.** Sin cambio.
+
+**ADR-3J-020 — `officialAbsence` con ámbito y ledger; resultado solo desde roster.**
+Scope `edition`/`round`; snapshot congela el hecho; `didNotShow` separado; sin corrección de
+roster congelado salvo `DEFERRED-3J-13`.
+
+**ADR-3J-021 — La membresía de cualificación se calcula sin resolución.**
+Corrección de D3: el orden resuelto no decide avance. Cambia resultados futuros en empates de
+frontera; no reescribe historia. Ratificado por `HG-3J-11`.
+
+**ADR-3J-022 — Contenedor `current`/`history`, vigencia derivada.**
+`status` describe la línea de publicaciones; `current` es el único puntero. Reabrir retira
+`current` sin cambiar `status`; publicar vN+1 supersede vN.
+
+**ADR-3J-023 — `roundType` firmado = valor material o binding histórico.**
+Nativo: `round.type ?? modality.roundType`; backfill: el `roundType` del binding 3I si existe.
+Un solo valor por artefacto; el resolver efectivo no firma; reconstrucción desde el artefacto.
+
+**ADR-3J-024 — Persistencia: una fila por artefacto, `slot` explícito, versión física 3.**
+PK `(round_id,version)`, índice parcial de `current`, `raw_json` autoridad.
 
 ---
 
 ## 24. Acceptance Criteria
 
-| ID | Criterio verificable | Evidencia |
-|---|---|---|
-| **AC-3J-01** | Publicar una ronda crea un `RoundResult` v1 inmutable con ranking completo, snapshot ref, firma y procedencia. | `step3j_result_authority` |
-| **AC-3J-02** | `GET /api/rounds/:id/result` de una ronda publicada devuelve el artefacto y **no** recalcula desde notas vivas; una ronda no publicada responde `404 result_not_available`. | `step3j_result_authority` |
-| **AC-3J-03** | Una corrección material sobre ronda publicada responde `409 published_result_immutable`, no muta el artefacto y exige reapertura; reabrir+corregir+publicar crea v2 y conserva v1. | `step3j_finality_guards` |
-| **AC-3J-04** | Confirmar o revocar ausencia oficial en ronda publicada responde `409` y no altera el resultado congelado. | `step3j_finality_guards` |
-| **AC-3J-05** | `POST /api/dancers` no reemplaza a un participante de ronda abierta/cerrada/publicada sin guarda; responde `409 roster_frozen` y audita el intento. | `step3j_finality_guards` |
-| **AC-3J-06** | La rúbrica y la escala de una nota se resuelven desde la ronda objetivo, nunca desde otra ronda de la modalidad. | `step3j_roster_and_config_freeze` |
-| **AC-3J-07** | Un juez no recibe notas, votos ni presencia de otros jueces; la vista de `RoundResult` cumple la lista cerrada de §16.1 (sin `materialSignature`, `integrity` ni datos ajenos). El admin recibe todo. | `step3j_judge_isolation` |
-| **AC-3J-08** | Las nueve mutaciones que deciden resultado emiten auditoría append-only con actor, antes/después y motivo cuando aplica. | `step3j_audit_and_errors` |
-| **AC-3J-09** | La exportación incluye solo rondas publicadas y produce un manifiesto verificable con SHA-256 y firmas por ronda, declarando `verificationScope: 'artifact_integrity'`. | `step3j_export_manifest` |
-| **AC-3J-10** | `POST /api/admin/restore` nunca borra, sustituye ni degrada un `RoundResult` publicado; sin artefactos coincidentes responde `409 reset_finality` incluso con `forceReset`; audita `admin_restore` y no reporta éxito sin verificación física. | `step3j_finality_guards` |
-| **AC-3J-11** | El snapshot congela política y catálogo de penalizaciones; `minPenalty`/`maxPenalty` se resuelven con un helper único desde snapshot o reglamento de la ronda y se aplican en servidor; sin política, se rechaza (nunca `0.30`/`0`). | `step3j_roster_and_config_freeze` |
-| **AC-3J-12** | Servidor y cliente aplican la misma política de redondeo y el mismo resolver de escala/penalización; el valor oficial es el del servidor. | `step3j_roster_and_config_freeze` |
-| **AC-3J-13** | Servidor, exportación y cliente usan el mismo helper de ámbito de premios congelado; editar la configuración viva no cambia una ronda con snapshot. | `step3j_roster_and_config_freeze` |
-| **AC-3J-14** | `migrateState` rechaza colecciones malformadas (`auditLog`, `qualifications`, `rounds`, etc.) sin borrar datos y sin escritura parcial. | `step3j_persistence_round_trip` |
-| **AC-3J-15** | Un fallo de persistencia responde `503 persistence_unavailable` con `correlationId`, sin ruta absoluta ni stack. | `step3j_audit_and_errors` |
-| **AC-3J-16** | Arrancar sin base de datos falla cerrado salvo bootstrap explícito; una restauración rechazada se reporta como fallo y conserva el estado anterior. | `step3j_recovery_and_bootstrap` |
-| **AC-3J-17** | Todos los conflictos de resultado/finalidad llevan `code` estable y `conflict.scope`; ninguno exige interpretar prosa. | `step3j_audit_and_errors` |
-| **AC-3J-18** | `resolveEffectiveRoundType` es única, determinista y fail-closed; un tipo no determinable no publica ni resuelve empate; `isLegacyDefaultRound` no cambia; la firma 3I conserva el `round.type` crudo. | `step3j_legacy_effective_type` |
-| **AC-3J-19** | La firma conserva el universo/formato 3I, es determinista, no incluye `tiedScore`/timestamps/orden de inserción, y puede recalcularse desde `roundId` + `snapshotRef` + `roundType` + `lastAwardedRank` + `awarded` + `debateTieGroups` + `qualificationCut` del artefacto; una permutación inválida se rechaza. | `step3j_material_signature` |
-| **AC-3J-20** | `RoundResult.ranking` cubre exactamente el roster congelado, una vez por participante, con `rank: null` para ausentes/sin nota, empates y ausencias representados; `awarded` excluye ausentes; un cambio posterior del roster no lo altera. | `step3j_roster_and_config_freeze` |
-| **AC-3J-21** | `roundResults` sobrevive el round-trip JSON/SQLite con igualdad profunda; el historial del contenedor es append-only; un artefacto o snapshot malformado se rechaza. | `step3j_persistence_round_trip` |
-| **AC-3J-22** | F-08 cerrado: la suite no depende de `server_db.json` ni de sus MD5. | `step3j_*` |
-| **AC-3J-23** | F-10 cerrado: sin `node:sqlite` la suite falla explícitamente; ningún skip silencioso. | `step3j_*` |
-| **AC-3J-24** | Existe una red de regresión independiente que falla si se revierten las invariantes 3I (DJ-17). | `regression_3i_result_authority_invariants` |
-| **AC-3J-25** | El pipeline de CI queda diseñado con jobs lint/build/test/browser, matriz Node 22/24, `engines >=20.19` y preflight de suite que exige `>=22.13`. | CI (diseño) |
-| **AC-3J-26** | `RoundResult` y `qualifications[roundId]` son iguales en la misma transacción de publicación; una divergencia es `result_integrity_violation`. | `step3j_result_authority` |
-| **AC-3J-27** | `ROADMAP`, `PROJECT_CONTEXT` y este contrato reflejan el estado real: gates ratificados, alcance, diferidos y STOP; los documentos 3I se marcan como históricos sin reescribir sus decisiones. | auditoría documental |
-| **AC-3J-28** | No se modificó código, `server_db.json`, lockfiles ni workflows; el árbol queda limpio tras el commit documental. | verificación Git |
+| ID | Criterio verificable |
+|---|---|
+| AC-3J-01 | Publicar crea `RoundResult` v1 con ranking, corte, firma y procedencia; `current`/history válidos. |
+| AC-3J-02 | `GET /result`: 200 solo published+current+`verified:true`; 404 no publicado; 404 `legacy:true` published sin artefacto o con artefacto `verified:false`; admin recibe historial, juez no. |
+| AC-3J-03 | Corrección en published → 409 sin mutar; reabrir+corregir+publicar crea v2, v1 superseded, historial; firma puede ser idéntica y la identidad es `resultId`/`version`. |
+| AC-3J-04 | Ausencia cuyo ámbito toca ronda congelada → 409 `roster_frozen`; estado, snapshots, artefactos y cualificación deep-equal; auditoría `official_absence_rejected`. |
+| AC-3J-05 | POST/DELETE/batch-import sobre protegido → 409 `roster_frozen`; cambio no protegido 200; auditoría; artefactos intactos. |
+| AC-3J-06 | Rúbrica y escala se resuelven solo desde la ronda objetivo. |
+| AC-3J-07 | `JudgeStateDTO` key-set exacto; sin notas/votos/presencia ajenos, sin firma; con agregados; admin completo. |
+| AC-3J-08 | AUDIT-3J-01..09 emitidas con `roundId` y antes/después; acciones adicionales requeridas. |
+| AC-3J-09 | Export solo published, manifiesto con SHA-256 y firmas, `verificationScope:'artifact_integrity'`. |
+| AC-3J-10 | Restore conserva prefijo append-only; eliminar/degradar → 409 incluso `forceReset`; audita `admin_restore`; 503 sin ruta. |
+| AC-3J-11 | Penalizaciones congeladas; `minPenalty`/`maxPenalty` desde snapshot/reglamento; sin fallback duro. |
+| AC-3J-12 | Redondeo y resolvers únicos; paridad cliente/servidor. |
+| AC-3J-13 | Único helper de ámbito de premios; config viva no altera ronda con snapshot. |
+| AC-3J-14 | `migrateState` rechaza colecciones malformadas sin borrar; pass-through de `roundResults`. |
+| AC-3J-15 | Fallo de persistencia → 503 + `correlationId`, sin ruta. |
+| AC-3J-16 | Arranque sin DB fail-closed; restore rechazado conserva estado. |
+| AC-3J-17 | Cada conflicto de §15.4 lleva `{code, scope}`; ningún 409 sin código; sin prosa. |
+| AC-3J-18 | `resolveMaterialRoundType`/`resolveEffectiveRoundType` separados; `S` único; legacy fail-closed. |
+| AC-3J-19 | Firma 3I determinista, reconstruible desde el artefacto con `roundType` real; sin `tiedScore`/timestamps. |
+| AC-3J-20 | `ranking` cubre exactamente el roster; `rank:null` para ausente/sin nota; `awarded` excluye ausentes. |
+| AC-3J-21 | Round-trip JSON/SQLite con ausente≠`{}`, `slot`, versiones, historial; normalizador fail-closed. |
+| AC-3J-22 | F-08: suite sin `server_db.json` ni MD5. |
+| AC-3J-23 | F-10: sin `node:sqlite` falla explícitamente; sin skips silenciosos. |
+| AC-3J-24 | Red 3I independiente que falla al revertir 3I. |
+| AC-3J-25 | CI diseño lint/build/test/browser, Node 22/24, preflight 22.13, `engines` añadido. |
+| AC-3J-26 | En la transacción de publicación, `current.qualification.qualifiedParticipantIds == qualificationCut.qualifiedParticipantIds` y `== qualifications[roundId].qualifiedParticipantIds`; divergencia → `result_integrity_violation`. |
+| AC-3J-27 | Docs reflejan gates, alcance, bloqueos resueltos, diferidos y STOP; 3I histórico. |
+| AC-3J-28 | Gate no modifica código, tests, lockfiles, workflows ni `server_db.json`; árbol limpio tras commit documental. |
 
-Cada AC debe aportar en la implementación: código + prueba + comando + salida. Un AC «verde»
-sin ruta real ejercitada no cuenta.
+### 24.1 Evidencia mínima por AC
+
+| AC | Suites |
+|---|---|
+| 01, 03, 26 | `step3j_result_authority`, `step3j_material_signature` |
+| 02 | `step3j_result_authority` (matriz de estados), `step3j_finality_guards` |
+| 04, 05, 20 | `step3j_roster_and_config_freeze`, `step3j_finality_guards` |
+| 06, 11, 12, 13 | `step3j_roster_and_config_freeze` |
+| 07 | `step3j_judge_isolation`, `browser/step3j_result_authority_client` |
+| 08, 17 | `step3j_audit_and_errors` |
+| 09 | `step3j_export_manifest` |
+| 10, 16 | `step3j_finality_guards`, `step3j_recovery_and_bootstrap` |
+| 14, 21 | `step3j_persistence_round_trip` |
+| 15 | `step3j_audit_and_errors` |
+| 18 | `step3j_legacy_effective_type` |
+| 19 | `step3j_material_signature`, `step3j_legacy_effective_type` |
+| 22, 23, 24 | `test/` global + `regression_3i_result_authority_invariants` |
+| 25 | CI (diseño) |
+| 27, 28 | auditoría documental + Git |
 
 ---
 
 ## 25. STOP Condition
 
-**Veredicto de esta ejecución:**
-
 ```text
-STEP 3J — ARCHITECTURE READY
+STEP 3J — ARCHITECTURE REMEDIATION READY
 ```
 
-La auditoría independiente (`ARCH-G`) revisó el contrato en tres rondas: la primera devolvió
-`READY WITH FIXES`, la segunda verificó el cierre de los defectos materiales y la tercera
-confirmó que los bloqueos restantes quedaban resueltos. El contrato resultante es
-autoconsistente con `HG-3J-01..10`, con las invariantes ratificadas de Step 3I y con
-`ROADMAP`/`PROJECT_CONTEXT`.
+Los nueve bloqueos están resueltos en arquitectura. La implementación **sigue bloqueada**
+hasta repetir el Implementation Authorization Gate y obtener
+`STEP 3J — IMPLEMENTATION AUTHORIZED`.
 
-La implementación de cualquiera de los workstreams descritos aquí permanece **bloqueada**
-hasta una IMPLEMENTATION AUTHORIZATION GATE independiente, con:
-
-1. autorización humana explícita;
-2. designación de implementador y reviewer separados;
-3. confirmación de que `HG-3J-01..09` conservan el estado de §3;
-4. autorización específica para la clave `roundResults` y para el cierre de F-08/F-10;
-5. prohibición de ejecutar migración sobre datos reales.
-
-Este contrato no autoriza código, CI, UI, cutover de SQLite ni migración. Cualquier
-contradicción detectada durante la implementación se documenta y detiene el trabajo; no se
-resuelve reinterpretando una Human Gate.
+No se autoriza código, tests, CI, UI, migración ni cutover en esta ejecución.
 
 **FIN DEL CONTRATO.**

@@ -681,12 +681,15 @@ La implementación del motor de cálculo final, la validación del podio y la pu
 La *semántica de sistema* de la resolución de empate está aprobada y codificada (Step 3I,
 `3I-BR-02`; ver §2.7), pero eso no aprueba ninguna de las ocho reglas de competencia. La etapa
 siguiente (Step 3J) tiene su alcance **aprobado** (`HG-3J-01 = APPROVED`) y su Architecture
-Contract redactado en `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`; la **implementación
-sigue bloqueada** hasta una autorización humana independiente. El contrato define autoridad de
-resultado (`RoundResult`), finalidad, roster y configuración congelados, frontera de información
-del juez y cierre de pruebas/CI. La decisión 8 conecta además con el diferido
-`DEFERRED-3I-08`, cuya ampliación y política de supersesión quedaron ratificadas en
-`HG-3J-02`; su implementación también está pendiente.
+Contract **remediado** en `docs/PHASE 3 — STEP 3J — ARCHITECTURE CONTRACT.md`; la
+**implementación sigue bloqueada** hasta una autorización humana independiente y un nuevo
+Implementation Authorization Gate. El contrato define autoridad de resultado (`RoundResult`),
+finalidad, roster y configuración congelados, frontera de información del juez y cierre de
+pruebas/CI. La corrección D3 ratificada por `HG-3J-11` establece que la membresía de
+cualificación se calcula con el ranking matemático sin resolución: un empate en la frontera
+hace avanzar a todos los empatados, y el orden resuelto solo se usa para presentación. La
+decisión 8 conecta además con el diferido `DEFERRED-3I-08`, cuya ampliación y política de
+supersesión quedaron ratificadas en `HG-3J-02`; su implementación también está pendiente.
 
 ---
 
